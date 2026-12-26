@@ -1299,6 +1299,7 @@ phoenix-row-link-no-both = [içerik yok, { $files ->
 # ReadReceipts (P.107): under your last message in a DM
 phoenix-row-receipt-sent = Gönderildi
 phoenix-row-receipt-seen = Görüldü
+phoenix-row-receipt-seen-by = { $count } kişi gördü
 
 # Phoenix: PhoeCord's settings section, the PhoeCord page (task 2.3.24)
 phoenix-pc-title = PhoeCord

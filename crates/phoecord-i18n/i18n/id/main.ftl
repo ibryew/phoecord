@@ -1303,6 +1303,7 @@ phoenix-row-link-no-both = [tanpa isi, { $files ->
 # ReadReceipts (P.107): under your last message in a DM
 phoenix-row-receipt-sent = Terkirim
 phoenix-row-receipt-seen = Dibaca
+phoenix-row-receipt-seen-by = Dibaca oleh { $count }
 
 # Phoenix: PhoeCord's settings section, the PhoeCord page (task 2.3.24)
 phoenix-pc-title = PhoeCord

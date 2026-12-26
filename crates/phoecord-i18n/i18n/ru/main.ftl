@@ -130,7 +130,7 @@ plugin-desc-voice_download = Скачивает голосовые сообще�
 plugin-desc-bigger_stream_preview = Открывает превью стрима крупно из меню пользователя (Phoenix)
 plugin-desc-message_click_actions = Backspace и клик — удалить, двойной клик — изменить или ответить (Phoenix)
 plugin-desc-reply_timestamp = Показывает время сообщения, на которое отвечают (Phoenix)
-plugin-desc-read_receipts = «Отправлено» и «Просмотрено» под вашим последним сообщением в личке, по активности собеседника (Phoenix)
+plugin-desc-read_receipts = «Отправлено» и «Просмотрено» под вашим последним сообщением в личке или группе, по активности собеседников (Phoenix)
 plugin-desc-shiki_codeblocks = Цвета блоков кода как в VS Code, под сообщением (Phoenix)
 plugin-desc-show_connections = Показывает привязанные аккаунты значками в профиле (Phoenix)
 plugin-desc-show_timeout_duration = Показывает, сколько ещё длится тайм-аут пользователя (Phoenix)
@@ -1291,9 +1291,10 @@ phoenix-row-link-server-channel = { $server } · #{ $channel }
 phoenix-row-link-no-files = [без текста, вложений: { $files }]
 phoenix-row-link-no-embeds = [без текста, встраиваний: { $embeds }]
 phoenix-row-link-no-both = [без текста, вложений: { $files }, встраиваний: { $embeds }]
-# ReadReceipts (P.107): under your last message in a DM
+# ReadReceipts (P.107): under your last message in a DM; seen-by in a group DM without avatars
 phoenix-row-receipt-sent = Отправлено
 phoenix-row-receipt-seen = Просмотрено
+phoenix-row-receipt-seen-by = Просмотрено: { $count }
 
 # Phoenix: раздел настроек PhoeCord, страница PhoeCord (задача 2.3.24)
 phoenix-pc-title = PhoeCord

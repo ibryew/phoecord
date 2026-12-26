@@ -1297,6 +1297,7 @@ phoenix-row-link-no-both = [sin contenido, { $files ->
 # ReadReceipts (P.107): under your last message in a DM
 phoenix-row-receipt-sent = Enviado
 phoenix-row-receipt-seen = Visto
+phoenix-row-receipt-seen-by = Visto por { $count }
 
 # Phoenix: PhoeCord's settings section, the PhoeCord page (task 2.3.24)
 phoenix-pc-title = PhoeCord

@@ -125,7 +125,7 @@ plugin-desc-voice_download = Download voice messages from the message menu
 plugin-desc-bigger_stream_preview = Opens a stream's preview at a large size from the user menu (Phoenix)
 plugin-desc-message_click_actions = Hold Backspace and click to delete, double click to edit or reply (Phoenix)
 plugin-desc-reply_timestamp = Shows the time of the message a reply answers (Phoenix)
-plugin-desc-read_receipts = "Sent" and "Seen" under your last message in a DM, estimated from the other person's activity (Phoenix)
+plugin-desc-read_receipts = "Sent" and "Seen" under your last message in a DM or a group DM, estimated from the others' activity (Phoenix)
 plugin-desc-shiki_codeblocks = VS Code-style colours for code blocks, under the message (Phoenix)
 plugin-desc-show_connections = Shows the linked accounts as icons on a profile (Phoenix)
 plugin-desc-show_timeout_duration = Shows how much longer a user's timeout lasts (Phoenix)
@@ -1295,9 +1295,10 @@ phoenix-row-link-no-both = [no content, { $files ->
         [one] { $embeds } embed
        *[other] { $embeds } embeds
     }]
-# ReadReceipts (P.107): under your last message in a DM
+# ReadReceipts (P.107): under your last message in a DM; seen-by in a group DM without avatars
 phoenix-row-receipt-sent = Sent
 phoenix-row-receipt-seen = Seen
+phoenix-row-receipt-seen-by = Seen by { $count }
 
 # Phoenix: PhoeCord's settings section, the PhoeCord page (task 2.3.24)
 phoenix-pc-title = PhoeCord
