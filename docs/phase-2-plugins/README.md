@@ -96,7 +96,7 @@ Every task here is independent: no task waits on another task, on another develo
 | **P.104** | WebScreenShare | ✅ done, 1.5.8 | Nanda | Linux, macOS; a choice per stream |
 | **P.105** | GameActivityToggle | ✅ done, 1.4.1 | Nanda | — |
 | **P.106** | TimezoneDB | ✅ done, 1.4.3 | meeeooooowwwwwww | the line in the profile popout |
-| **P.107** | ReadReceipts | ✅ done | ibryew | group DMs, servers ([#1184](https://github.com/Nanda070/phoecord/issues/1184)) |
+| **P.107** | ReadReceipts | ✅ done | ibryew | servers ([#1184](https://github.com/Nanda070/phoecord/issues/1184)) |
 | **P.108** | QuickSwitcherFilter | ✅ done, 1.5.3 | Nanda | macOS |
 | **P.26** | AddAttachments | ✅ done | meeeooooowwwwwww | — |
 | **P.27** | BetterGifPicker | ✅ done | Nanda | — |

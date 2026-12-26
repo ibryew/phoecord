@@ -45,9 +45,9 @@ export const NOTIFICATIONS: Record<string, Help> = {
   },
   ReadReceipts: {
     group: "notifications",
-    en: "Under your last message in a DM stands \"Sent\", then \"Seen\" once the other person does something there. It is a guess from their activity: Discord does not tell anyone what was read. Not in groups or on servers.",
-    ru: "Под вашим последним сообщением в ЛС стоит «Отправлено», а потом «Просмотрено», когда собеседник что-то там сделает. Это догадка по его активности: Discord никому не сообщает, что прочитано. В группах и на серверах этого нет.",
-    tr: "DM'deki son mesajının altında \"Gönderildi\", karşıdaki orada bir şey yapınca \"Görüldü\" yazar. Bu, etkinliğine bakan bir tahmindir: Discord neyin okunduğunu kimseye söylemez. Gruplarda ve sunucularda yoktur.",
+    en: "Under your last message in a DM stands \"Sent\", then \"Seen\" once the other person does something there. It is a guess from their activity: Discord does not tell anyone what was read. In a group you see the avatars of those who did something, or their number. Not on servers.",
+    ru: "Под вашим последним сообщением в ЛС стоит «Отправлено», а потом «Просмотрено», когда собеседник что-то там сделает. Это догадка по его активности: Discord никому не сообщает, что прочитано. В группе видны аватары тех, кто что-то сделал, или их число. На серверах этого нет.",
+    tr: "DM'deki son mesajının altında \"Gönderildi\", karşıdaki orada bir şey yapınca \"Görüldü\" yazar. Bu, etkinliğine bakan bir tahmindir: Discord neyin okunduğunu kimseye söylemez. Grupta bir şey yapanların avatarları veya sayısı görünür. Sunucularda yoktur.",
   },
   NoPendingCount: {
     group: "notifications",

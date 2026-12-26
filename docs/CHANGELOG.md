@@ -7,6 +7,7 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 ### Added
 
 - phoecord.dev: three new guides in English, Russian and Turkish: deleted messages with MessageLogger, the plugins for Discord Phoenix by what you want to do, and channel tabs with bookmarks.
+- ReadReceipts: "Sent" and "Seen" now stand under your last message in a group DM too. "Seen" comes once anyone in the group did something after it, with the avatars of up to three of them and the number of the others ("+4"); with the avatars turned off it says "Seen by 2". Who leaves the group goes out of the line, who joins later counts once they do something. Still a guess, as in a 1:1 DM, and not in servers.
 
 ## [1.6.3] - 2026-12-26
 
