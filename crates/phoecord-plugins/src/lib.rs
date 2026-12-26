@@ -3907,7 +3907,7 @@ pub fn register_strings(strings: &phoecord_i18n::PluginStrings) {
 /// - `better_role_context`: feeds the names model (what the role menus say of a role); its window's button
 ///   goes to the proxy's copy.
 /// - `reply_timestamp`: when a replied-to message was sent (the reply row).
-/// - `read_receipts`: your last message in each DM and the other person's activity after it
+/// - `read_receipts`: your last message in each DM and group DM and the others' activity after it
 ///   (the "Sent" / "Seen" line, P.107).
 /// - `shiki_codeblocks`: the code blocks of each message (the highlight).
 /// - `show_timeout_duration`: each member's timeout end (the timeout line).

@@ -14,15 +14,19 @@
 //! - they start typing there (`TYPING_START`);
 //! - they react to a message there (`MESSAGE_REACTION_ADD`).
 //!
-//! Group DMs and server channels are left out (the issue asks for DMs only). Nothing is sent and
+//! A group DM (4.5.7) says "Seen" once anyone in it showed such activity, with the avatars of the
+//! first [`MAX_FACES`] and the number of the others; with `showAvatar` off it says how many. Who
+//! leaves the group is taken out of the line, which still says "Seen": somebody saw it. Who joins
+//! later counts from their first activity.
+//!
+//! Server channels are left out. Nothing is sent and
 //! nothing is changed: the plugin only keeps notes ([`shared_receipts`]), which the message-row
 //! hook in the same process reads to draw the line under the message (`ui::row_extras` in the
 //! loader). It records state only, so it may run as the loader's observer behind a proxy.
 //!
 //! A DM is known by its type: `channel_type` on `MESSAGE_CREATE`, the channels of `READY`,
 //! `CHANNEL_CREATE` / `CHANNEL_UPDATE` and the client's `GET /users/@me/channels`. A message
-//! without a server whose channel type is not known yet counts as a DM; a known group DM never
-//! does.
+//! without a server whose channel type is not known yet counts as in a 1:1 DM.
 
 use crate::bounded::Bounded;
 use crate::state::private_channels;
@@ -39,6 +43,15 @@ pub const SHOW_AVATAR: &str = "showAvatar";
 const DM: i64 = 1;
 const GROUP_DM: i64 = 3;
 
+/// Message types of Discord's API: from "someone was added to the group" to "a message was pinned"
+/// (added, removed, a call, the name, the icon, a pin) they are notes about the channel.
+const ABOUT_CHANNEL: std::ops::RangeInclusive<i64> = 1..=6;
+/// "Someone was taken out of the group": by the author, or the author left.
+const REMOVED: i64 = 2;
+
+/// The most avatars next to "Seen"; the others are a number.
+pub const MAX_FACES: usize = 3;
+
 /// The most DMs, messages and users kept; the oldest go first.
 const MAX_CHANNELS: usize = 2_000;
 const MAX_USERS: usize = 5_000;
@@ -46,20 +59,27 @@ const MAX_USERS: usize = 5_000;
 const MAX_DIRTY: usize = 256;
 
 /// What the row of one of your messages shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Receipt {
     /// "Seen" (else "Sent").
     pub seen: bool,
-    /// The recipient and their avatar hash (`None`: the default avatar), when `showAvatar` is on
-    /// and the message is seen.
-    pub avatar: Option<(u64, Option<String>)>,
+    /// Who saw it and their avatar hash (`None`: the default avatar), at most [`MAX_FACES`], when
+    /// `showAvatar` is on.
+    pub faces: Vec<(u64, Option<String>)>,
+    /// How many more than `faces` saw it.
+    pub more: usize,
+    /// In a group DM with `showAvatar` off: how many saw it, unless all of them left.
+    pub count: Option<usize>,
 }
 
 /// Your last message in one DM and who showed activity after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Note {
     message: u64,
-    seen_by: Option<u64>,
+    /// Someone did, even if they have left the group since.
+    seen: bool,
+    /// Who did and is still there, the first one first.
+    seen_by: Vec<u64>,
 }
 
 struct Inner {
@@ -121,16 +141,34 @@ impl Inner {
         if kind == DM || kind == GROUP_DM {
             self.types.insert(id, kind);
         }
-        if kind != DM {
+        if kind != DM && kind != GROUP_DM {
             self.forget_channel(id);
         }
-        for user in channel.get("recipients").map(Val::as_list).unwrap_or(&[]) {
+        let recipients = channel.get("recipients").map(Val::as_list).unwrap_or(&[]);
+        for user in recipients {
             self.learn_user(user);
+        }
+        if kind == GROUP_DM && !recipients.is_empty() {
+            let there: Vec<u64> = recipients.iter().filter_map(|u| u.id_at(&["id"])).collect();
+            self.keep_only(id, |user| there.contains(&user));
+        }
+    }
+
+    /// Takes everybody `there` refuses out of the line of group DM `channel`.
+    fn keep_only(&mut self, channel: u64, there: impl Fn(u64) -> bool) {
+        let Some(mut note) = self.last.get(&channel).cloned() else {
+            return;
+        };
+        let before = note.seen_by.len();
+        note.seen_by.retain(|&user| there(user));
+        if note.seen_by.len() != before {
+            self.draw_again(note.message);
+            self.last.insert(channel, note);
         }
     }
 
     fn forget_channel(&mut self, channel: u64) {
-        if let Some(note) = self.last.get(&channel).copied() {
+        if let Some(note) = self.last.get(&channel).cloned() {
             self.last.remove(&channel);
             self.channel_of.remove(&note.message);
             self.draw_again(note.message);
@@ -148,15 +186,39 @@ impl Inner {
     }
 
     /// Whether a message or event of `channel` (with `guild`, and the `channel_type` it carried)
-    /// is in a 1:1 DM.
-    fn is_dm(&self, channel: u64, guild: Option<u64>, kind: Option<i64>) -> bool {
+    /// is in a DM, 1:1 or a group.
+    fn is_private(&self, channel: u64, guild: Option<u64>, kind: Option<i64>) -> bool {
         if guild.is_some() {
             return false;
         }
         match kind.or_else(|| self.types.get(&channel).copied()) {
-            Some(kind) => kind == DM,
+            Some(kind) => kind == DM || kind == GROUP_DM,
             None => true,
         }
+    }
+
+    fn is_group(&self, channel: u64) -> bool {
+        self.types.get(&channel) == Some(&GROUP_DM)
+    }
+
+    /// A message `d` of `user` (`mine`: yours) that is about the group itself and so neither a
+    /// message of yours to note nor activity: yours of any such kind, and "left the group", which
+    /// also takes the one who is gone out of the line.
+    fn about_group(&mut self, channel: u64, user: u64, mine: bool, d: &Val) -> bool {
+        if !self.is_group(channel) {
+            return false;
+        }
+        let kind = d.get("type").and_then(Val::as_i64).unwrap_or(0);
+        let mut left = false;
+        if kind == REMOVED {
+            for gone in d.get("mentions").map(Val::as_list).unwrap_or(&[]) {
+                if let Some(gone) = gone.id_at(&["id"]) {
+                    left |= gone == user;
+                    self.keep_only(channel, |user| user != gone);
+                }
+            }
+        }
+        left || (mine && ABOUT_CHANNEL.contains(&kind))
     }
 
     /// Your message `message` in DM `channel`: the newest one becomes the noted one.
@@ -173,7 +235,8 @@ impl Inner {
             channel,
             Note {
                 message,
-                seen_by: None,
+                seen: false,
+                seen_by: Vec::new(),
             },
         );
         self.channel_of.insert(message, channel);
@@ -183,20 +246,16 @@ impl Inner {
     /// `user` showed activity in DM `channel`; `after` is the id of their message, when the
     /// activity is one, so a message older than yours does not count.
     fn active(&mut self, channel: u64, user: u64, after: Option<u64>) {
-        let Some(note) = self.last.get(&channel).copied() else {
+        let Some(mut note) = self.last.get(&channel).cloned() else {
             return;
         };
-        if after.is_some_and(|id| id < note.message) || note.seen_by == Some(user) {
+        if after.is_some_and(|id| id < note.message) || note.seen_by.contains(&user) {
             return;
         }
         self.draw_again(note.message);
-        self.last.insert(
-            channel,
-            Note {
-                seen_by: Some(user),
-                ..note
-            },
-        );
+        note.seen = true;
+        note.seen_by.push(user);
+        self.last.insert(channel, note);
     }
 
     fn deleted(&mut self, channel: u64, message: u64) {
@@ -221,18 +280,24 @@ impl Receipts {
         let inner = self.lock();
         let channel = *inner.channel_of.get(&id)?;
         let note = inner.last.get(&channel).filter(|n| n.message == id)?;
-        match note.seen_by {
-            Some(user) => Some(Receipt {
-                seen: true,
-                avatar: inner
-                    .show_avatar
-                    .then(|| (user, inner.avatars.get(&user).cloned().flatten())),
-            }),
-            None => inner.show_sent.then_some(Receipt {
-                seen: false,
-                avatar: None,
-            }),
+        if !note.seen {
+            return inner.show_sent.then(Receipt::default);
         }
+        let there = note.seen_by.len();
+        let mut receipt = Receipt {
+            seen: true,
+            ..Receipt::default()
+        };
+        if inner.show_avatar {
+            let faces = note.seen_by.iter().take(MAX_FACES);
+            receipt.faces = faces
+                .map(|user| (*user, inner.avatars.get(user).cloned().flatten()))
+                .collect();
+            receipt.more = there - receipt.faces.len();
+        } else if inner.is_group(channel) && there > 0 {
+            receipt.count = Some(there);
+        }
+        Some(receipt)
     }
 
     /// The messages whose receipt changed since the last call: a row on screen is drawn again
@@ -261,6 +326,7 @@ const EVENTS: &[&str] = &[
     "CHANNEL_CREATE",
     "CHANNEL_UPDATE",
     "CHANNEL_DELETE",
+    "CHANNEL_RECIPIENT_REMOVE",
     "MESSAGE_CREATE",
     "MESSAGE_UPDATE",
     "MESSAGE_DELETE",
@@ -337,13 +403,17 @@ impl ReadReceipts {
         if let Some(kind) = kind.filter(|k| *k == DM || *k == GROUP_DM) {
             inner.types.insert(channel, kind);
         }
-        if !inner.is_dm(channel, d.id_at(&["guild_id"]), kind) {
+        if !inner.is_private(channel, d.id_at(&["guild_id"]), kind) {
+            return;
+        }
+        let mine = Self::mine(host, me, author_id);
+        if inner.about_group(channel, author_id, mine, d) {
             return;
         }
         let edited = d
             .get("edited_timestamp")
             .is_some_and(|t| t.as_str().is_some());
-        if Self::mine(host, me, author_id) {
+        if mine {
             if created {
                 inner.sent(channel, id);
             }
@@ -357,17 +427,17 @@ impl ReadReceipts {
         }
     }
 
-    /// A history page, newest first: your newest message in it, and whether the other person
-    /// wrote after it.
+    /// A history page, newest first: your newest message in it, and who wrote after it.
     fn history(&self, host: &dyn Host, channel: u64, messages: &[Val]) {
         let me = host.self_id();
         let mut inner = self.receipts.lock();
         // History carries no channel type: only a channel known as a DM is read.
-        if inner.types.get(&channel).copied() != Some(DM) {
+        if inner.types.get(&channel).is_none() {
             return;
         }
-        let mut newest_theirs: Option<(u64, u64)> = None;
-        let mut newest_mine: Option<u64> = None;
+        // Oldest first, as it happened: who wrote and left the group is not in the line.
+        let mut messages: Vec<&Val> = messages.iter().collect();
+        messages.sort_by_key(|m| m.id_at(&["id"]));
         for m in messages {
             let (Some(id), Some(author)) = (m.id_at(&["id"]), m.at(&["author"])) else {
                 continue;
@@ -375,20 +445,16 @@ impl ReadReceipts {
             let Some(author_id) = author.id_at(&["id"]) else {
                 continue;
             };
-            if Self::mine(host, me, author_id) {
-                newest_mine = newest_mine.max(Some(id));
+            let mine = Self::mine(host, me, author_id);
+            if inner.about_group(channel, author_id, mine, m) {
+                continue;
+            }
+            if mine {
+                inner.sent(channel, id);
             } else {
                 inner.learn_user(author);
-                if newest_theirs.is_none_or(|(n, _)| id > n) {
-                    newest_theirs = Some((id, author_id));
-                }
+                inner.active(channel, author_id, Some(id));
             }
-        }
-        if let Some(mine) = newest_mine {
-            inner.sent(channel, mine);
-        }
-        if let Some((id, user)) = newest_theirs {
-            inner.active(channel, user, Some(id));
         }
     }
 
@@ -409,6 +475,13 @@ impl ReadReceipts {
                     self.receipts.lock().forget_channel(id);
                 }
             }
+            "CHANNEL_RECIPIENT_REMOVE" => {
+                let gone = d.id_at(&["user", "id"]);
+                if let (Some(channel), Some(gone)) = (d.id_at(&["channel_id"]), gone) {
+                    let mut inner = self.receipts.lock();
+                    inner.keep_only(channel, |user| user != gone);
+                }
+            }
             "MESSAGE_CREATE" => self.message(host, d, true),
             "MESSAGE_UPDATE" => self.message(host, d, false),
             "MESSAGE_DELETE" => {
@@ -425,7 +498,7 @@ impl ReadReceipts {
                     return;
                 }
                 let mut inner = self.receipts.lock();
-                if inner.is_dm(channel, d.id_at(&["guild_id"]), None) {
+                if inner.is_private(channel, d.id_at(&["guild_id"]), None) {
                     inner.active(channel, user, None);
                 }
             }
@@ -540,17 +613,151 @@ mod tests {
     }
 
     fn sent() -> Option<Receipt> {
-        Some(Receipt {
-            seen: false,
-            avatar: None,
-        })
+        Some(Receipt::default())
     }
 
     fn seen() -> Option<Receipt> {
         Some(Receipt {
             seen: true,
-            avatar: Some((THEM, Some(HASH.into()))),
+            faces: vec![(THEM, Some(HASH.into()))],
+            ..Receipt::default()
         })
+    }
+
+    /// A message of type `kind` in the group, with who it is about.
+    fn in_group(id: u64, author: u64, kind: i64, about: &[u64]) -> String {
+        let about: Vec<String> = about.iter().map(|u| format!(r#"{{"id":"{u}"}}"#)).collect();
+        format!(
+            r#"{{"id":"{id}","channel_id":"{GROUP}","channel_type":3,"type":{kind},"author":{{"id":"{author}"}},"mentions":[{}]}}"#,
+            about.join(",")
+        )
+    }
+
+    fn typing_in_group(user: u64) -> String {
+        format!(r#"{{"channel_id":"{GROUP}","user_id":"{user}"}}"#)
+    }
+
+    /// Your message [`M1`] in the group, then `users` typing.
+    fn group_seen_by(users: &[u64]) -> (ReadReceipts, Arc<Receipts>) {
+        let (p, store) = plugin();
+        dispatch(&p, "MESSAGE_CREATE", &in_group(M1, ME, 0, &[]));
+        for &user in users {
+            dispatch(&p, "TYPING_START", &typing_in_group(user));
+        }
+        (p, store)
+    }
+
+    /// Whose avatars the line of [`M1`] shows, and how many more; `None` for "Sent".
+    fn faces(store: &Receipts) -> Option<(Vec<u64>, usize)> {
+        let r = store.of_message(M1).unwrap();
+        r.seen
+            .then(|| (r.faces.iter().map(|f| f.0).collect(), r.more))
+    }
+
+    #[test]
+    fn a_group_shows_everyone_who_did_something() {
+        let (p, store) = group_seen_by(&[]);
+        assert_eq!(faces(&store), None);
+        dispatch(&p, "TYPING_START", &typing_in_group(21));
+        assert_eq!(faces(&store), Some((vec![21], 0)));
+        dispatch(&p, "MESSAGE_CREATE", &in_group(M2, 22, 0, &[]));
+        dispatch(&p, "TYPING_START", &typing_in_group(21));
+        assert_eq!(faces(&store), Some((vec![21, 22], 0)));
+        for user in 23..=27 {
+            dispatch(&p, "TYPING_START", &typing_in_group(user));
+        }
+        assert_eq!(faces(&store), Some((vec![21, 22, 23], 4)));
+    }
+
+    #[test]
+    fn who_leaves_the_group_goes_and_seen_stays() {
+        let (p, store) = group_seen_by(&[21, 22]);
+        store.take_dirty();
+        let gone = |user: u64| format!(r#"{{"channel_id":"{GROUP}","user":{{"id":"{user}"}}}}"#);
+        dispatch(&p, "CHANNEL_RECIPIENT_REMOVE", &gone(21));
+        // Discord's own "left the group" is no activity of theirs.
+        dispatch(&p, "MESSAGE_CREATE", &in_group(M2, 21, 2, &[21]));
+        assert_eq!(faces(&store), Some((vec![22], 0)));
+        assert_eq!(store.take_dirty(), [M1]);
+        dispatch(&p, "CHANNEL_RECIPIENT_REMOVE", &gone(22));
+        assert_eq!(
+            faces(&store),
+            Some((vec![], 0)),
+            "seen, by nobody still there"
+        );
+        // Leaving without having done anything says nothing.
+        let (p, store) = group_seen_by(&[]);
+        dispatch(&p, "MESSAGE_CREATE", &in_group(M2, 21, 2, &[21]));
+        assert_eq!(faces(&store), None);
+    }
+
+    #[test]
+    fn who_joins_later_counts_once_they_do_something() {
+        let (p, store) = group_seen_by(&[21]);
+        dispatch(&p, "MESSAGE_CREATE", &in_group(M2, 21, 1, &[22]));
+        assert_eq!(faces(&store), Some((vec![21], 0)));
+        dispatch(&p, "TYPING_START", &typing_in_group(22));
+        assert_eq!(faces(&store), Some((vec![21, 22], 0)));
+    }
+
+    #[test]
+    fn a_groups_new_list_of_people_takes_out_who_is_gone() {
+        let (p, store) = group_seen_by(&[21, 22]);
+        let list = format!(r#"{{"id":"{GROUP}","type":3,"recipients":[{{"id":"22"}}]}}"#);
+        dispatch(&p, "CHANNEL_UPDATE", &list);
+        assert_eq!(faces(&store), Some((vec![22], 0)));
+        dispatch(
+            &p,
+            "CHANNEL_UPDATE",
+            &format!(r#"{{"id":"{GROUP}","type":3}}"#),
+        );
+        assert_eq!(faces(&store), Some((vec![22], 0)), "no list, no change");
+    }
+
+    #[test]
+    fn your_note_about_the_group_is_not_your_last_message() {
+        let (p, store) = group_seen_by(&[21]);
+        dispatch(&p, "MESSAGE_CREATE", &in_group(M2, ME, 4, &[]));
+        assert_eq!(store.of_message(M2), None);
+        assert_eq!(faces(&store), Some((vec![21], 0)));
+    }
+
+    #[test]
+    fn without_avatars_a_group_says_how_many() {
+        let (p, store) = plugin();
+        let mut h = host().with(SHOW_AVATAR, Val::Bool(false));
+        dispatch_with(&p, &mut h, "MESSAGE_CREATE", &in_group(M1, ME, 0, &[]));
+        for user in [21, 22] {
+            dispatch_with(&p, &mut h, "TYPING_START", &typing_in_group(user));
+        }
+        let receipt = store.of_message(M1).unwrap();
+        assert!(receipt.seen && receipt.faces.is_empty() && receipt.more == 0);
+        assert_eq!(receipt.count, Some(2));
+    }
+
+    #[test]
+    fn a_groups_history_is_read_as_it_happened() {
+        let (p, store) = plugin();
+        let group = format!(r#"{{"id":"{GROUP}","type":3}}"#);
+        dispatch(&p, "CHANNEL_CREATE", &group);
+        // Newest first: 21 left after writing, 22 wrote, both after your message.
+        let mut history = j(&format!(
+            "[{},{},{},{}]",
+            in_group(M1 + 3, 21, 2, &[21]),
+            in_group(M1 + 2, 22, 0, &[]),
+            in_group(M1 + 1, 21, 0, &[]),
+            in_group(M1, ME, 0, &[]),
+        ));
+        p.on_event(
+            &mut host(),
+            Event::RestResponse {
+                method: "GET",
+                route: &format!("/channels/{GROUP}/messages"),
+                status: 200,
+                body: &mut history,
+            },
+        );
+        assert_eq!(faces(&store), Some((vec![22], 0)));
     }
 
     #[test]
@@ -626,15 +833,8 @@ mod tests {
     }
 
     #[test]
-    fn group_dms_and_servers_are_left_out() {
+    fn servers_are_left_out() {
         let (p, store) = plugin();
-        dispatch(
-            &p,
-            "MESSAGE_CREATE",
-            &format!(
-                r#"{{"id":"{M1}","channel_id":"{GROUP}","channel_type":3,"author":{{"id":"{ME}"}}}}"#
-            ),
-        );
         dispatch(
             &p,
             "MESSAGE_CREATE",
@@ -642,39 +842,25 @@ mod tests {
                 r#"{{"id":"{M2}","channel_id":"700","guild_id":"800","channel_type":0,"author":{{"id":"{ME}"}}}}"#
             ),
         );
-        assert_eq!(store.of_message(M1), None);
         assert_eq!(store.of_message(M2), None);
-        // A group DM known from READY stays out even when a message has no channel type.
-        dispatch(
-            &p,
-            "READY",
-            &format!(r#"{{"private_channels":[{{"id":"{GROUP}","type":3}}]}}"#),
-        );
-        dispatch(
-            &p,
-            "MESSAGE_CREATE",
-            &format!(r#"{{"id":"{M3}","channel_id":"{GROUP}","author":{{"id":"{ME}"}}}}"#),
-        );
-        assert_eq!(store.of_message(M3), None);
     }
 
     #[test]
-    fn a_group_that_comes_after_ready_stays_out() {
-        let (p, store) = plugin();
-        assert!(p.wants(&EventKind::Dispatch {
-            name: "READY_SUPPLEMENTAL"
-        }));
-        dispatch(
-            &p,
-            "READY_SUPPLEMENTAL",
-            &format!(r#"{{"lazy_private_channels":[{{"id":"{GROUP}","type":3}}]}}"#),
-        );
-        dispatch(
-            &p,
-            "MESSAGE_CREATE",
-            &format!(r#"{{"id":"{M3}","channel_id":"{GROUP}","author":{{"id":"{ME}"}}}}"#),
-        );
-        assert_eq!(store.of_message(M3), None);
+    fn a_group_is_known_from_ready_and_after_it() {
+        for (name, key) in [
+            ("READY", "private_channels"),
+            ("READY_SUPPLEMENTAL", "lazy_private_channels"),
+        ] {
+            let (p, store) = plugin();
+            let mut h = host().with(SHOW_AVATAR, Val::Bool(false));
+            let list = format!(r#"{{"{key}":[{{"id":"{GROUP}","type":3}}]}}"#);
+            dispatch_with(&p, &mut h, name, &list);
+            let mine =
+                format!(r#"{{"id":"{M1}","channel_id":"{GROUP}","author":{{"id":"{ME}"}}}}"#);
+            dispatch_with(&p, &mut h, "MESSAGE_CREATE", &mine);
+            dispatch_with(&p, &mut h, "TYPING_START", &typing_in_group(21));
+            assert_eq!(store.of_message(M1).unwrap().count, Some(1), "{name}");
+        }
     }
 
     #[test]
@@ -712,7 +898,7 @@ mod tests {
             store.of_message(M1),
             Some(Receipt {
                 seen: true,
-                avatar: None
+                ..Receipt::default()
             })
         );
     }
