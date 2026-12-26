@@ -18,7 +18,8 @@
 //! - **ShikiCodeblocks**: the message's code blocks again, coloured with the theme's palette, in
 //!   a card (the client's own block stays above it: it cannot be replaced from here).
 //! - **ReadReceipts** (P.107): "Sent" or "Seen" under your last message in a DM, "Seen" with the
-//!   other person's avatar after it when `showAvatar` is on. Last of the lines, so it sits at the
+//!   other person's avatar after it when `showAvatar` is on; in a group DM up to three avatars and
+//!   "+N", or "Seen by N" without them. Last of the lines, so it sits at the
 //!   bottom of the row as in Instagram (the kit has no right alignment: it starts at the text's
 //!   left edge).
 //!
@@ -53,6 +54,7 @@ pub const KEYS: &[&str] = &[
     "phoenix-row-link-no-both",
     "phoenix-row-receipt-sent",
     "phoenix-row-receipt-seen",
+    "phoenix-row-receipt-seen-by",
 ];
 
 /// What the four plugins keep about one message.
@@ -271,17 +273,21 @@ pub fn add(
 /// The avatar's side next to "Seen", in pixels.
 const RECEIPT_FACE: f32 = 14.0;
 
-/// ReadReceipts' line: the word, then the avatar of who saw it.
+/// ReadReceipts' line: the word, then the avatars of who saw it and how many more did.
 fn receipt_node(receipt: &Receipt, tr: &Localizer) -> Node {
-    let key = if receipt.seen {
-        "phoenix-row-receipt-seen"
-    } else {
-        "phoenix-row-receipt-sent"
+    let word = match receipt.count {
+        Some(n) => t1(tr, "phoenix-row-receipt-seen-by", "count", &n.to_string()),
+        None if receipt.seen => tr.t("phoenix-row-receipt-seen"),
+        None => tr.t("phoenix-row-receipt-sent"),
     };
-    let mut parts = vec![Node::text(tr.t(key), Tone::Muted, Size::Caption)];
-    if let Some((user, hash)) = &receipt.avatar {
+    let mut parts = vec![Node::text(word, Tone::Muted, Size::Caption)];
+    for (user, hash) in &receipt.faces {
         let url = phoecord_plugins::who_reacted::avatar_url(*user, hash.as_deref());
         parts.push(Node::image(url, RECEIPT_FACE, RECEIPT_FACE));
+    }
+    if receipt.more > 0 {
+        let more = format!("+{}", receipt.more);
+        parts.push(Node::text(more, Tone::Muted, Size::Caption));
     }
     Node::row(4.0, parts)
 }
@@ -515,10 +521,7 @@ mod tests {
     #[test]
     fn a_receipt_is_the_last_line_with_the_avatar_when_seen() {
         let sent = Extras {
-            receipt: Some(Receipt {
-                seen: false,
-                avatar: None,
-            }),
+            receipt: Some(Receipt::default()),
             ..Extras::default()
         };
         assert!(!sent.is_empty());
@@ -528,7 +531,8 @@ mod tests {
             pronouns: Some("they/them".into()),
             receipt: Some(Receipt {
                 seen: true,
-                avatar: Some((20, Some("0123456789abcdef0123456789abcdef".into()))),
+                faces: vec![(20, Some("0123456789abcdef0123456789abcdef".into()))],
+                ..Receipt::default()
             }),
             ..Extras::default()
         };
@@ -540,6 +544,38 @@ mod tests {
             &children[1],
             Node::Image { url, .. } if url.contains("/avatars/20/0123456789abcdef")
         ));
+    }
+
+    #[test]
+    fn a_groups_receipt_has_avatars_and_a_number() {
+        let last = |receipt| {
+            let extras = Extras {
+                receipt: Some(receipt),
+                ..Extras::default()
+            };
+            let plan = plan_of(&extras, 0, &mut Motions::new(false));
+            plan.below.last().unwrap().clone()
+        };
+        let many = last(Receipt {
+            seen: true,
+            faces: vec![(20, None), (21, None), (22, None)],
+            more: 4,
+            count: None,
+        });
+        assert_eq!(many.texts(), ["Seen", "+4"]);
+        assert_eq!(many.boxed().unwrap().children.len(), 5);
+        let counted = last(Receipt {
+            seen: true,
+            count: Some(2),
+            ..Receipt::default()
+        });
+        assert_eq!(
+            counted
+                .texts()
+                .concat()
+                .replace(['\u{2068}', '\u{2069}'], ""),
+            "Seen by 2"
+        );
     }
 
     #[test]
