@@ -6,6 +6,7 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ### Changed
 
+- ReadReceipts: "Sent" and "Seen" now stand under your last message in a group DM too. "Seen" comes once anyone in the group did something after it, with the avatars of up to three of them and the number of the others ("+4"); with the avatars turned off it says "Seen by 2". Who leaves the group goes out of the line, who joins later counts once they do something. Still a guess, as in a 1:1 DM, and not in servers.
 - PinDMs: the category dialog has Vencord's 20 colours to click, the picked one marked; a typed hex code still works and wins over a click.
 - PinDMs: the label over an open category's first DM has a solid background, so it can be read over a name plate.
 
@@ -74,7 +75,6 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 - A theme with a picture saved with "Save to PhoeCord" shows its picture. Discord's own window colour lay over it and hid it completely. A theme saved before this has to be saved again. The picture still does not show under one of Discord's Nitro colour themes. Not seen live yet.
 - Discord Canary 2.0.102237: PhoeCord finds the new sticker picker's checks for Nitro stickers (Windows, Linux), and BetterFolders finds a server's id on Linux Canary, where it was missed on 2.0.102223, 2.0.102230 and 2.0.102237. Not seen live yet.
 - Discord Canary 2.0.102242 (Windows, Linux): PhoeCord's own settings pages, the GIF and image stars, message header decorations and the phone mark on avatars work again. Discord now builds its settings pages another way. Not seen live yet.
-- ReadReceipts: "Sent" and "Seen" now stand under your last message in a group DM too. "Seen" comes once anyone in the group did something after it, with the avatars of up to three of them and the number of the others ("+4"); with the avatars turned off it says "Seen by 2". Who leaves the group goes out of the line, who joins later counts once they do something. Still a guess, as in a 1:1 DM, and not in servers.
 
 ## [1.6.4] - 2026-12-26
 

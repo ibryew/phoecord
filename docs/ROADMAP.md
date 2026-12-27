@@ -21,7 +21,7 @@ Phase 2 started 25.11.2026: Phoenix Canary is available on the owner's account. 
 | [Phase 2](phase-2/README.md) | 79, closed 25.12.2026 | none |
 | [Phase 2 plugins](phase-2-plugins/README.md) | 108, closed 25.12.2026: 100 done, 6 removed or archived, 1 not needed, 1 moved to Phase 4 (P.86) | none |
 | [Phase 3](phase-3/README.md) | 22 | 3.5.1 (the new Canary on macOS, ctyzc); 3.4.6 deferred |
-| [Phase 4](phase-4/README.md) | 31: 28 done, 1 not needed | 2: 4.5.7 (ibryew), 4.5.8 (meeeooooowwwwwww) |
+| [Phase 4](phase-4/README.md) | 31: 29 done, 1 not needed | 1: 4.5.8 (meeeooooowwwwwww) |
 | [Phase 5](phase-5/README.md) | 18: 15 closed | 3: 5.1.4, 5.1.5, 5.4.2 (ken, matvee, Nanda) |
 
 ---
