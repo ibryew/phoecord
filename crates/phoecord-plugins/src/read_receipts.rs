@@ -76,10 +76,30 @@ pub struct Receipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Note {
     message: u64,
+    /// The newest message of the channel that said anything about its people, for what comes
+    /// without an id of its own (typing, a reaction).
+    newest: u64,
     /// Someone did, even if they have left the group since.
     seen: bool,
-    /// Who did and is still there, the first one first.
-    seen_by: Vec<u64>,
+    /// Who did or left since, the first one first.
+    people: Vec<Person>,
+}
+
+/// What is known last of somebody in the channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Person {
+    id: u64,
+    /// The message that said so, or the newest one then. History is read again and again, so an
+    /// older message changes nothing.
+    at: u64,
+    /// They were active and are still there; else they left.
+    there: bool,
+}
+
+impl Note {
+    fn there(&self) -> impl Iterator<Item = u64> + '_ {
+        self.people.iter().filter(|p| p.there).map(|p| p.id)
+    }
 }
 
 struct Inner {
@@ -150,20 +170,12 @@ impl Inner {
         }
         if kind == GROUP_DM && !recipients.is_empty() {
             let there: Vec<u64> = recipients.iter().filter_map(|u| u.id_at(&["id"])).collect();
-            self.keep_only(id, |user| there.contains(&user));
-        }
-    }
-
-    /// Takes everybody `there` refuses out of the line of group DM `channel`.
-    fn keep_only(&mut self, channel: u64, there: impl Fn(u64) -> bool) {
-        let Some(mut note) = self.last.get(&channel).cloned() else {
-            return;
-        };
-        let before = note.seen_by.len();
-        note.seen_by.retain(|&user| there(user));
-        if note.seen_by.len() != before {
-            self.draw_again(note.message);
-            self.last.insert(channel, note);
+            let gone: Vec<u64> = self.last.get(&id).map_or(Vec::new(), |note| {
+                note.there().filter(|user| !there.contains(user)).collect()
+            });
+            for user in gone {
+                self.heard(id, user, None, false);
+            }
         }
     }
 
@@ -214,7 +226,7 @@ impl Inner {
             for gone in d.get("mentions").map(Val::as_list).unwrap_or(&[]) {
                 if let Some(gone) = gone.id_at(&["id"]) {
                     left |= gone == user;
-                    self.keep_only(channel, |user| user != gone);
+                    self.heard(channel, gone, d.id_at(&["id"]), false);
                 }
             }
         }
@@ -235,26 +247,49 @@ impl Inner {
             channel,
             Note {
                 message,
+                newest: message,
                 seen: false,
-                seen_by: Vec::new(),
+                people: Vec::new(),
             },
         );
         self.channel_of.insert(message, channel);
         self.draw_again(message);
     }
 
-    /// `user` showed activity in DM `channel`; `after` is the id of their message, when the
-    /// activity is one, so a message older than yours does not count.
-    fn active(&mut self, channel: u64, user: u64, after: Option<u64>) {
+    /// `user` showed activity in DM `channel` (`there`) or left it. `message` is the id of the
+    /// message that says so, if one does: one older than yours, or than what is known of them
+    /// already, says nothing new.
+    fn heard(&mut self, channel: u64, user: u64, message: Option<u64>, there: bool) {
         let Some(mut note) = self.last.get(&channel).cloned() else {
             return;
         };
-        if after.is_some_and(|id| id < note.message) || note.seen_by.contains(&user) {
+        if message.is_some_and(|id| id < note.message) {
             return;
         }
-        self.draw_again(note.message);
-        note.seen = true;
-        note.seen_by.push(user);
+        let at = message.unwrap_or(note.newest);
+        note.newest = note.newest.max(at);
+        let was_seen = note.seen;
+        note.seen |= there;
+        let person = Person {
+            id: user,
+            at,
+            there,
+        };
+        let known = note.people.iter().position(|p| p.id == user);
+        let was_there = known.is_some_and(|i| note.people[i].there);
+        match known {
+            Some(i) if message.is_some() && note.people[i].at >= at => {}
+            Some(i) if was_there == there => note.people[i] = person,
+            Some(i) => {
+                note.people.remove(i);
+                note.people.push(person);
+            }
+            None => note.people.push(person),
+        }
+        let is_there = note.there().any(|id| id == user);
+        if note.seen != was_seen || is_there != was_there {
+            self.draw_again(note.message);
+        }
         self.last.insert(channel, note);
     }
 
@@ -283,15 +318,15 @@ impl Receipts {
         if !note.seen {
             return inner.show_sent.then(Receipt::default);
         }
-        let there = note.seen_by.len();
+        let there = note.there().count();
         let mut receipt = Receipt {
             seen: true,
             ..Receipt::default()
         };
         if inner.show_avatar {
-            let faces = note.seen_by.iter().take(MAX_FACES);
+            let faces = note.there().take(MAX_FACES);
             receipt.faces = faces
-                .map(|user| (*user, inner.avatars.get(user).cloned().flatten()))
+                .map(|user| (user, inner.avatars.get(&user).cloned().flatten()))
                 .collect();
             receipt.more = there - receipt.faces.len();
         } else if inner.is_group(channel) && there > 0 {
@@ -421,9 +456,9 @@ impl ReadReceipts {
         }
         inner.learn_user(author);
         if created {
-            inner.active(channel, author_id, Some(id));
+            inner.heard(channel, author_id, Some(id), true);
         } else if edited {
-            inner.active(channel, author_id, None);
+            inner.heard(channel, author_id, None, true);
         }
     }
 
@@ -453,7 +488,7 @@ impl ReadReceipts {
                 inner.sent(channel, id);
             } else {
                 inner.learn_user(author);
-                inner.active(channel, author_id, Some(id));
+                inner.heard(channel, author_id, Some(id), true);
             }
         }
     }
@@ -479,7 +514,7 @@ impl ReadReceipts {
                 let gone = d.id_at(&["user", "id"]);
                 if let (Some(channel), Some(gone)) = (d.id_at(&["channel_id"]), gone) {
                     let mut inner = self.receipts.lock();
-                    inner.keep_only(channel, |user| user != gone);
+                    inner.heard(channel, gone, None, false);
                 }
             }
             "MESSAGE_CREATE" => self.message(host, d, true),
@@ -499,7 +534,7 @@ impl ReadReceipts {
                 }
                 let mut inner = self.receipts.lock();
                 if inner.is_private(channel, d.id_at(&["guild_id"]), None) {
-                    inner.active(channel, user, None);
+                    inner.heard(channel, user, None, true);
                 }
             }
             _ => {}
@@ -748,16 +783,47 @@ mod tests {
             in_group(M1 + 1, 21, 0, &[]),
             in_group(M1, ME, 0, &[]),
         ));
+        group_history(&p, &mut history);
+        assert_eq!(faces(&store), Some((vec![22], 0)));
+        // Read again, it says nothing new.
+        store.take_dirty();
+        group_history(&p, &mut history);
+        assert_eq!(faces(&store), Some((vec![22], 0)));
+        assert!(store.take_dirty().is_empty());
+    }
+
+    fn group_history(p: &ReadReceipts, page: &mut Val) {
         p.on_event(
             &mut host(),
             Event::RestResponse {
                 method: "GET",
                 route: &format!("/channels/{GROUP}/messages"),
                 status: 200,
-                body: &mut history,
+                body: page,
             },
         );
-        assert_eq!(faces(&store), Some((vec![22], 0)));
+    }
+
+    #[test]
+    fn an_old_left_the_group_takes_nobody_out_of_a_newer_line() {
+        let (p, store) = group_seen_by(&[21]);
+        let old = in_group(M1 - 5, 21, 2, &[21]);
+        group_history(&p, &mut j(&format!("[{old}]")));
+        assert_eq!(faces(&store), Some((vec![21], 0)));
+    }
+
+    #[test]
+    fn who_came_back_stays_when_their_leaving_is_read_again() {
+        let (p, store) = group_seen_by(&[21]);
+        let left = in_group(M2, 21, 2, &[21]);
+        dispatch(&p, "MESSAGE_CREATE", &left);
+        assert_eq!(faces(&store), Some((vec![], 0)));
+        dispatch(&p, "MESSAGE_CREATE", &in_group(M3, 22, 1, &[21]));
+        assert_eq!(faces(&store), Some((vec![22], 0)), "added, not active yet");
+        // Only typing, which has no message of its own.
+        dispatch(&p, "TYPING_START", &typing_in_group(21));
+        group_history(&p, &mut j(&format!("[{left}]")));
+        assert_eq!(faces(&store), Some((vec![22, 21], 0)));
     }
 
     #[test]
