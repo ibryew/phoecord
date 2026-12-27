@@ -79,3 +79,4 @@ These do not hold 1.6.0 back.
 | **4.5.8** | PlatformSpoofer: others see you on another device than the one you are on (a user's wish, #1506). Off by default, with a warning. For 1.6.6 | meeeooooowwwwwww | open |
 | **4.5.9** | Custom plugin sources (a user's wish, #1541) | Nanda | ✅ closed (2026-12-27) |
 | **4.5.10** | The community catalog as a page of its own, inside Discord and in the window | Nanda | ✅ closed (2026-12-27) |
+| **4.5.11** | PinDMs: an open category's header on a line of its own, as in Vencord (#1526). Windows | ibryew | ✅ closed (2026-12-28) |

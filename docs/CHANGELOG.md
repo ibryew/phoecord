@@ -4,6 +4,10 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Changed
+
+- PinDMs on Windows: the header of an open category is a line of its own above the category's first DM, with the whole name, as in Vencord. It was a small label over that DM's row. Where Discord's list is not found (Linux, macOS, a build that changed) the label stays (#1526).
+
 ## [1.6.11] - 2026-12-28
 
 ### Added
