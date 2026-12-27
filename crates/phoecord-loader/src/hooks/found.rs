@@ -40,6 +40,10 @@
 //! | `user_panel_render`, `user_panel_wrap` | entry of the user area's panel stack render (`user-panels-host`), and of the function its last call wraps the finished stack `Div` with (inline hooks: the render only marks its return slot, the wrapper pins the call time onto the stack when called with that slot, then calls through; structural only, Discord 2.0.x Windows) | CallTimer's time in the panel stack |
 //! | `dm_list_ids` | entry of the function that returns the DM list's channel ids as a `&[u64]` (inline hook, calls through and may return a reordered copy) | DM list order (2.3.19) |
 //! | `dm_list_sync` | entry of the DM list section's sync step (inline hook: sets its `force` byte, the fifth argument, once after PinDMs' categories changed, then jumps on; structural only, Discord 2.0.x) | PinDMs' order on the next frame (P.84) |
+//! | `dm_list_row_height` | entry of the function that gives a DM list row's height, `(row, state, rows) -> f32` (inline hook, calls through and adds the header line's room; structural only, Windows 2.0.x) | PinDMs' header line above a category's first DM (#1526) |
+//! | `dm_list_row` | entry of the function that draws one row of the DM list, `(out, state, section, row, section state, window, cx) -> out` (inline hook, calls through, then puts the header line above the element in `out`; structural only, Windows 2.0.x) | the same |
+//! | `window_view_stack` | offset in a `Window` of its stack of views being drawn (pointer, then length); its last one while a DM row is drawn is the view that holds the list's rows | the same |
+//! | `dm_list_scroll_to` | entry of the function that gives the DM list's offset showing the DM just selected, `(f64, f64, bool, dm, above) -> f64` (inline hook, calls through with the header lines above that DM; structural only, Windows 2.0.x) | the same |
 //! | `<view>_render` ([`View`]) | entry of a view's `Render::render` (no hook yet) | UI surfaces 2.3.4, 2.3.14, 2.3.15, 2.3.17–2.3.19, 2.3.21, 2.3.23 |
 //! | `volume_*` ([`VolumeSite`]) | the instructions that use the 200 % volume ceiling: clamps and sliders, [`VolumeSite::offset`] bytes into the match (per build), the menu slider's [`VolumeSite::in_callee`] bytes into the function called there (operand patch) | VolumeBooster (2.3.16) |
 //! | `picture_url_*`, `picture_size_*`, `picture_attachment_url` ([`PictureUrl`]) | entry of a media library function that builds or sizes a picture URL (the user banner and decoration ones are hooked, `cdn`; the attachment one, `attachment_size`) | CDN pictures (2.3.8, 2.3.9) |
@@ -97,6 +101,10 @@ pub const REACTION_COMMAND_STEP_TWIN: &str = "reaction_command_step_twin";
 pub const RAIL_ITEMS_CLONE: &str = "rail_items_clone";
 pub const DM_LIST_IDS: &str = "dm_list_ids";
 pub const DM_LIST_SYNC: &str = "dm_list_sync";
+pub const DM_LIST_ROW_HEIGHT: &str = "dm_list_row_height";
+pub const DM_LIST_ROW: &str = "dm_list_row";
+pub const WINDOW_VIEW_STACK: &str = "window_view_stack";
+pub const DM_LIST_SCROLL_TO: &str = "dm_list_scroll_to";
 pub const VOICE_USER_ROW: &str = "voice_user_row";
 /// The user panel render and the wrapper its last call reaches (CallTimer's panel stack).
 pub const USER_PANEL_RENDER: &str = "user_panel_render";
@@ -341,6 +349,18 @@ pub struct DmListIds;
 /// `force` set it syncs the list and hands the virtual list its rows again (P.84).
 #[derive(Debug, PartialEq, Eq)]
 pub struct DmListSync;
+/// `(row, section state, rows) -> f32`: the height the DM list's sync gives a row, before the
+/// zoom (#1526).
+#[derive(Debug, PartialEq, Eq)]
+pub struct DmListRowHeight;
+/// `(out, state, section, row, section state, window, cx) -> out`: draws one row of the DM list
+/// and leaves its `AnyElement` in `out` (#1526).
+#[derive(Debug, PartialEq, Eq)]
+pub struct DmListRow;
+/// `(offset: f64, view: f64, some, dm, rows above) -> f64`: the DM list's offset that shows the
+/// DM just selected (#1526).
+#[derive(Debug, PartialEq, Eq)]
+pub struct DmListScrollTo;
 
 /// The builder of a voice user's row in the channel list (P.25).
 #[derive(Debug, PartialEq, Eq)]
@@ -1194,6 +1214,32 @@ impl Scan<'_> {
         Ok(Found {
             rva: self.rva(DM_LIST_SYNC)?,
             target: DmListSync,
+        })
+    }
+
+    pub fn dm_list_row_height(&self) -> Result<Found<DmListRowHeight>, LocatorError> {
+        Ok(Found {
+            rva: self.rva(DM_LIST_ROW_HEIGHT)?,
+            target: DmListRowHeight,
+        })
+    }
+
+    pub fn dm_list_row(&self) -> Result<Found<DmListRow>, LocatorError> {
+        Ok(Found {
+            rva: self.rva(DM_LIST_ROW)?,
+            target: DmListRow,
+        })
+    }
+
+    /// Offset in a `Window` of its stack of views being drawn (#1526): pointer, then length.
+    pub fn window_view_stack(&self) -> Result<usize, LocatorError> {
+        Ok(self.rva(WINDOW_VIEW_STACK)? as usize)
+    }
+
+    pub fn dm_list_scroll_to(&self) -> Result<Found<DmListScrollTo>, LocatorError> {
+        Ok(Found {
+            rva: self.rva(DM_LIST_SCROLL_TO)?,
+            target: DmListScrollTo,
         })
     }
 

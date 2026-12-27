@@ -5370,6 +5370,56 @@ fn install_list_order(
                 Err(e) => log.log(&format!("pin_dms: forced DM list sync off ({e})")),
             }
         }
+        // The header's line above a category's first DM (#1526): the rows get their new heights
+        // in a forced sync, so it needs that too. Without either detour the header stays a chip.
+        let mut line = false;
+        if sync {
+            match (
+                scan.dm_list_row_height(),
+                scan.dm_list_row(),
+                scan.window_view_stack(),
+            ) {
+                (Ok(height), Ok(row), Ok(views)) => {
+                    // SAFETY: each target is the unique match of its structural locator.
+                    let placed = unsafe {
+                        crate::hooks::lists::prepare_dm_row_height(
+                            &mut set,
+                            base + height.rva as usize,
+                        )
+                        .and_then(|()| {
+                            crate::hooks::lists::prepare_dm_row(
+                                &mut set,
+                                base + row.rva as usize,
+                                views,
+                            )
+                        })
+                    };
+                    match placed {
+                        Ok(()) => line = true,
+                        Err(e) => log.log(&format!("pin_dms: header line off ({e})")),
+                    }
+                }
+                (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => {
+                    log.log(&format!("pin_dms: header line off ({e})"));
+                }
+            }
+        }
+        if line {
+            match scan.dm_list_scroll_to() {
+                // SAFETY: the target is the unique match of its structural locator.
+                Ok(found) => {
+                    if let Err(e) = unsafe {
+                        crate::hooks::lists::prepare_dm_scroll_to(
+                            &mut set,
+                            base + found.rva as usize,
+                        )
+                    } {
+                        log.log(&format!("pin_dms: scroll past header lines off ({e})"));
+                    }
+                }
+                Err(e) => log.log(&format!("pin_dms: scroll past header lines off ({e})")),
+            }
+        }
         if placed_now && let Err(e) = set.install_since(before) {
             log.log(&format!("lists: order not installed ({e})"));
             return false;
@@ -5382,12 +5432,18 @@ fn install_list_order(
         if sync {
             crate::hooks::lists::set_sync_hooked();
         }
+        if line {
+            crate::hooks::lists::set_line_hooked();
+        }
         let mut names = Vec::new();
         if dm {
             names.push("DM list");
         }
         if sync {
             names.push("DM list sync");
+        }
+        if line {
+            names.push("DM header lines");
         }
         if dm {
             watch_pins();

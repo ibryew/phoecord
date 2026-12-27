@@ -38,6 +38,20 @@
 //! sent to the plugin as the user-menu entry it stands for ([`route_headers`]), then the row is
 //! drawn again.
 //!
+//! # The header's line
+//!
+//! The list places its rows, their clicks and its scrolling by each row's height: first the one
+//! its sync asks a function for ([`crate::hooks::found::DmListRowHeight`]), then, once the row is
+//! drawn, the drawn one's. So the row of an open category's first DM is made taller in both
+//! places: one detour adds [`crate::ui::kit::LIST_LINE`] to the answer ([`line_room`]), another
+//! on the function that draws a row ([`crate::hooks::found::DmListRow`]) puts the header's line
+//! above the finished row ([`draw_line`]). A line inside the DM's own view is not enough: the
+//! row around it has a fixed height, and the next row was drawn over the DM (live, 2026-12-27).
+//! No row is added, so every row keeps its index and its DM. The
+//! client scrolls to a DM just selected as if all rows were alike, so a second detour
+//! ([`crate::hooks::found::DmListScrollTo`]) counts the lines above it. A row that was given no
+//! room (a function not found, Linux) keeps the header as a chip over its right.
+//!
 //! Each detour catches a panic and then leaves the client's own answer. Checked live on
 //! 0.1.0.2208 (in-process, test account): "Pin
 //! DM" from a DM row's menu, pinned DMs first with the pin. The element offset of the DM row
@@ -50,8 +64,8 @@ use crate::hooks::kit_draw::KitDraw;
 use crate::hooks::view_wrap::{RenderCall, ViewHook, ViewHooks};
 use crate::ui::kit::{Node, Size, Tone};
 use crate::ui::lists::{
-    DM_ROW_CHANNEL, DM_ROW_STATE, KEY_EDIT, KEY_TOGGLE, On, dm_chip, dm_header, dm_mark,
-    header_click,
+    DM_ROW_CHANNEL, DM_ROW_STATE, KEY_EDIT, KEY_TOGGLE, Lines, On, dm_chip, dm_header, dm_line,
+    dm_mark, header_click,
 };
 use phoecord_plugins::pin_dms::{MENU_COLLAPSE, MENU_EDIT, MENU_EXPAND, Pins};
 use std::sync::Arc;
@@ -121,6 +135,127 @@ fn remember_row(entity: u64) {
     if !rows.contains(&entity) && rows.len() < MAX_ROWS {
         rows.push(entity);
     }
+}
+
+/// The view whose rows the DM list draws ([`row_drawn`]); 0 before the first one. A category that
+/// opens or closes changes what is drawn around a DM's own view, and the client draws the list's
+/// rows again only when this view is dirty: marking the DMs' views left an opened category
+/// without its header until the mouse moved (live, 2026-12-28).
+static LIST_VIEW: AtomicU64 = AtomicU64::new(0);
+/// Draws a category's header line above the DM list's row in `out`: `(out, dm)`.
+type DrawLine = Box<dyn Fn(usize, u64) + Send + Sync>;
+/// Set by [`add`] with the categories' headers on.
+static DRAW_LINE: std::sync::OnceLock<DrawLine> = std::sync::OnceLock::new();
+/// Whether the detours that make a row taller are in ([`set_line_hooked`]).
+static LINE_HOOKED: AtomicBool = AtomicBool::new(false);
+
+/// Marks the detours on the DM list's row height and row as placed: from its next sync, which
+/// this asks for, an open category's header is a line of its own.
+pub fn set_line_hooked() {
+    LINE_HOOKED.store(true, Ordering::Release);
+    // The rows the client made before this have no room for a line.
+    force_next_sync();
+}
+
+/// Which rows of the DM list draw which DMs.
+static LINES: std::sync::Mutex<Lines> = std::sync::Mutex::new(Lines::new());
+
+fn lines() -> std::sync::MutexGuard<'static, Lines> {
+    LINES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether an open category's header is drawn on a line of its own: the detours are in and the
+/// list has told them its rows. Read from the categories each time a row is drawn, not kept by
+/// row: a row may be drawn before the sync of the same frame.
+fn lines_on() -> bool {
+    SECTIONS.load(Ordering::Acquire)
+        && LINE_HOOKED.load(Ordering::Acquire)
+        && DRAW_LINE.get().is_some()
+        && lines().known()
+}
+
+/// Whether the row of `dm` starts with a header line: an open category's first DM.
+fn has_line(pins: &Pins, dm: u64) -> bool {
+    pins.row(dm)
+        .is_some_and(|r| r.header.is_some() && !r.hidden)
+}
+
+/// What the DM list's row `row` of `rows` gets on top of its own height: the header line's, for
+/// an open category's first DM.
+fn line_room(pins: &Pins, row: usize, rows: usize) -> f32 {
+    let dm = lines().dm_of(row, rows);
+    match dm {
+        Some(dm) if lines_on() && has_line(pins, dm) => crate::ui::kit::LIST_LINE,
+        _ => 0.0,
+    }
+}
+
+/// How many header lines are above the list's DM number `at`, its own included.
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+fn lines_above(pins: &Pins, at: usize) -> usize {
+    if !lines_on() {
+        return 0;
+    }
+    let dms = lines().down_to(at).to_vec();
+    dms.into_iter().filter(|&dm| has_line(pins, dm)).count()
+}
+
+/// The view being drawn: the last id of the `Vec` whose pointer and length are at `views`.
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+fn drawn_view(mem: &dyn Memory, views: usize) -> Option<u64> {
+    /// More views inside one another than a window has.
+    const DEEPEST: usize = 256;
+    let len = mem.word(views.checked_add(8)?)?;
+    if !(1..=DEEPEST).contains(&len) {
+        return None;
+    }
+    let id = mem.word(mem.word(views)?.checked_add((len - 1) * 8)?)? as u64;
+    // A slotmap key's version is never zero.
+    (id >> 32 != 0).then_some(id)
+}
+
+/// The DM list drew its row `row` into `out`, a row of the view `view`: the header's line goes above it when it is an open
+/// category's first DM.
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+fn row_drawn(row: usize, out: usize, view: Option<u64>) {
+    if let Some(view) = view {
+        LIST_VIEW.store(view, Ordering::Release);
+    }
+    if !lines_on() {
+        return;
+    }
+    let dm = lines().drawn(row);
+    if let (Some(dm), Some(draw)) = (dm, DRAW_LINE.get()) {
+        draw(out, dm);
+    }
+}
+
+/// Puts the header's line above the element at `out`, the DM list's row of `dm`.
+///
+/// # Safety
+/// As [`DmPinHook::new`], with `out` where the client's row function just left its element.
+unsafe fn draw_line(memory: &dyn Memory, builders: &Builders, pins: &Pins, out: usize, dm: u64) {
+    let Some(row) = pins.row(dm).filter(|r| !r.hidden) else {
+        return;
+    };
+    let Some(header) = row.header else {
+        return;
+    };
+    let kit = KitDraw {
+        builders,
+        key_base: DM_HEADER_KEYS,
+        secondary: None,
+    };
+    // SAFETY: forwarded from the caller's contract.
+    let Some(line) = (unsafe { kit.draw(&dm_line(row.index, &header)) }) else {
+        return;
+    };
+    let composed = Composed {
+        above: &[line],
+        ..Composed::default()
+    };
+    // SAFETY: as above. A refusal leaves the row as the client drew it.
+    let _ = unsafe { builders.compose(memory, out, &composed) };
 }
 
 /// Whether the DM list's next sync is to be forced ([`force_next_sync`]): read by the sync
@@ -218,6 +353,11 @@ pub unsafe fn repaint_if_changed(app: usize) -> bool {
         // SAFETY: the caller's contract; ids the client gave PhoeCord's renders.
         unsafe { crate::hooks::frames::notify(app, entity) };
     }
+    let list = LIST_VIEW.load(Ordering::Acquire);
+    if list != 0 {
+        // SAFETY: as above; the id the client gave the list's row function.
+        unsafe { crate::hooks::frames::notify(app, list) };
+    }
     let what = if forced {
         "the DM list's next sync forced"
     } else {
@@ -306,22 +446,26 @@ impl<M: Memory + Send + Sync + 'static> DmPinHook<M> {
         if row.header.is_none() && !row.hidden {
             return;
         }
+        // The header is on a line above this row ([`draw_line`]).
+        if !row.hidden && lines_on() {
+            return;
+        }
         let kit = KitDraw {
             builders: &self.builders,
             key_base: DM_HEADER_KEYS,
             secondary: None,
         };
-        // A DM row has a fixed height: a header line above an open category's first DM pushed
-        // its content onto the next row (seen live, 2026-12-11). So an open category's header
-        // is a chip pinned over the right of the row, which moves nothing; a collapsed one
-        // replaces its (hidden) first row with the header line.
-        let chip = row.header.as_ref().filter(|_| !row.hidden);
-        let line = row.header.as_ref().filter(|_| row.hidden);
-        let node = match (chip, line) {
-            (Some(h), _) => Some(dm_chip(row.index, h)),
-            (_, Some(h)) => Some(dm_header(row.index, h)),
-            _ => None,
-        };
+        // A row with no room for a line: one here would push the row's content onto the next row
+        // (seen live, 2026-12-11), so an open category's header is a chip pinned over the right
+        // of the row, which moves nothing. A collapsed one replaces its (hidden) first row.
+        let chip = row.header.is_some() && !row.hidden;
+        let node = row.header.as_ref().map(|h| {
+            if chip {
+                dm_chip(row.index, h)
+            } else {
+                dm_header(row.index, h)
+            }
+        });
         // SAFETY: what `new` requires of the builders and of when this runs.
         let header = node.and_then(|n| unsafe { kit.draw(&n) });
         // A header that could not be drawn keeps its DMs shown: nothing is hidden without one.
@@ -329,7 +473,7 @@ impl<M: Memory + Send + Sync + 'static> DmPinHook<M> {
             return;
         }
         let made: Vec<_> = header.into_iter().collect();
-        let composed = if chip.is_some() {
+        let composed = if chip {
             Composed {
                 pinned: Some((&made, AT)),
                 ..Composed::default()
@@ -404,10 +548,20 @@ pub unsafe fn add<M: Memory + Send + Sync + 'static>(
     on: On,
     headers: bool,
 ) {
+    if headers && on.pin_dms {
+        let (lines, pins) = (builders, pins.clone());
+        let _ = DRAW_LINE.set(Box::new(move |out, dm| {
+            // SAFETY: the caller's contract; the row's detour runs this with the slot the
+            // client's function just filled, on the thread that draws.
+            unsafe { draw_line(&crate::hooks::ProcessMemory, &lines, &pins, out, dm) };
+        }));
+    }
     // SAFETY: forwarded from the caller's contract.
     let hook = unsafe { DmPinHook::new(memory, builders, pins, on, headers) };
     hooks.add(View::DmRow, hook);
     SECTIONS.store(headers && on.pin_dms, Ordering::Release);
+    // The rows the client made before this have no room for a header line.
+    force_next_sync();
 }
 
 /// What a click on a category's header does: the user-menu entry it stands for and the channel
@@ -489,8 +643,8 @@ pub fn route_headers(
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use install::{
-    early_dm, early_install, early_status, enable, prepare_dm_order, prepare_dm_sync,
-    same_as_placed, settle,
+    early_dm, early_install, early_status, enable, prepare_dm_order, prepare_dm_row,
+    prepare_dm_row_height, prepare_dm_scroll_to, prepare_dm_sync, same_as_placed, settle,
 };
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -499,7 +653,9 @@ mod install {
     use crate::hook::{HookError, HookSet};
     use crate::hooks::early;
     use crate::signatures::Signature;
-    use crate::ui::lists::{DmCache, MAX_ENTRIES, On, dm_order, dm_section_order};
+    use crate::ui::lists::{
+        DmCache, MAX_ENTRIES, On, dm_order, dm_section_order, scroll_with_lines,
+    };
     use phoecord_plugins::pin_dms::shared_pins;
     use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock, PoisonError};
@@ -696,6 +852,127 @@ mod install {
         Ok(())
     }
 
+    /// The relocated row height and scroll functions.
+    static HEIGHT_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    static ROW_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    /// Offset in a `Window` of its stack of views being drawn ([`prepare_dm_row`]).
+    static VIEW_STACK: AtomicUsize = AtomicUsize::new(0);
+    static SCROLL_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+
+    type RowHeight = unsafe extern "C-unwind" fn(usize, usize, usize) -> f32;
+    type Row =
+        unsafe extern "C-unwind" fn(usize, usize, usize, usize, usize, usize, usize) -> usize;
+    type ScrollTo = unsafe extern "C-unwind" fn(f64, f64, usize, usize, usize) -> f64;
+
+    /// Prepares the detour over the DM list's row height at `target`
+    /// ([`crate::hooks::found::DmListRowHeight`]): the row of an open category's first DM gets
+    /// room for the header's line.
+    ///
+    /// # Safety
+    /// `target` must be the entry of that function, located structurally, with enough
+    /// relocatable bytes at its start.
+    pub unsafe fn prepare_dm_row_height(set: &mut HookSet, target: usize) -> Result<(), HookError> {
+        // SAFETY: forwarded from the caller's contract; the detour has the function's signature.
+        let hook = unsafe { set.add(target as *const (), on_row_height as *const ()) }?;
+        HEIGHT_ORIGINAL.store(hook.original() as usize, Ordering::Release);
+        Ok(())
+    }
+
+    /// Prepares the detour over the function that draws a row of the DM list at `target`
+    /// ([`crate::hooks::found::DmListRow`]): the header's line goes above the finished row.
+    /// `views` is where a `Window` keeps its stack of views being drawn.
+    ///
+    /// # Safety
+    /// As [`prepare_dm_row_height`].
+    pub unsafe fn prepare_dm_row(
+        set: &mut HookSet,
+        target: usize,
+        views: usize,
+    ) -> Result<(), HookError> {
+        // SAFETY: forwarded from the caller's contract; the detour has the function's signature.
+        let hook = unsafe { set.add(target as *const (), on_row as *const ()) }?;
+        VIEW_STACK.store(views, Ordering::Release);
+        ROW_ORIGINAL.store(hook.original() as usize, Ordering::Release);
+        Ok(())
+    }
+
+    unsafe extern "C-unwind" fn on_row(
+        out: usize,
+        state: usize,
+        section: usize,
+        row: usize,
+        slots: usize,
+        window: usize,
+        cx: usize,
+    ) -> usize {
+        // SAFETY: the relocated original, stored before the detour went in, with the arguments
+        // the client gave.
+        let given = unsafe {
+            std::mem::transmute::<usize, Row>(ROW_ORIGINAL.load(Ordering::Acquire))(
+                out, state, section, row, slots, window, cx,
+            )
+        };
+        if on().pin_dms {
+            let _ = std::panic::catch_unwind(|| {
+                let views = window.wrapping_add(VIEW_STACK.load(Ordering::Acquire));
+                let view = super::drawn_view(&crate::hooks::ProcessMemory, views);
+                super::row_drawn(row, out, view);
+            });
+        }
+        given
+    }
+
+    /// Prepares the detour over the DM list's scroll to a selected DM at `target`
+    /// ([`crate::hooks::found::DmListScrollTo`]): it counts the header lines above that DM.
+    ///
+    /// # Safety
+    /// As [`prepare_dm_row_height`].
+    pub unsafe fn prepare_dm_scroll_to(set: &mut HookSet, target: usize) -> Result<(), HookError> {
+        // SAFETY: forwarded from the caller's contract; the detour has the function's signature.
+        let hook = unsafe { set.add(target as *const (), on_scroll_to as *const ()) }?;
+        SCROLL_ORIGINAL.store(hook.original() as usize, Ordering::Release);
+        Ok(())
+    }
+
+    unsafe extern "C-unwind" fn on_row_height(row: usize, state: usize, rows: usize) -> f32 {
+        // SAFETY: the relocated original, stored before the detour went in, with the arguments
+        // the client gave.
+        let height = unsafe {
+            std::mem::transmute::<usize, RowHeight>(HEIGHT_ORIGINAL.load(Ordering::Acquire))(
+                row, state, rows,
+            )
+        };
+        if !on().pin_dms {
+            return height;
+        }
+        height
+            + std::panic::catch_unwind(|| super::line_room(&shared_pins(), row, rows))
+                .unwrap_or(0.0)
+    }
+
+    unsafe extern "C-unwind" fn on_scroll_to(
+        offset: f64,
+        view: f64,
+        some: usize,
+        dm: usize,
+        above: usize,
+    ) -> f64 {
+        // SAFETY: as in `on_row_height`; the function only computes, so it may be asked more
+        // than once.
+        let scroll = |offset: f64, dm: usize| unsafe {
+            std::mem::transmute::<usize, ScrollTo>(SCROLL_ORIGINAL.load(Ordering::Acquire))(
+                offset, view, some, dm, above,
+            )
+        };
+        // No DM selected: the client goes to the top.
+        if some != 1 || !on().pin_dms {
+            return scroll(offset, dm);
+        }
+        let lines =
+            std::panic::catch_unwind(|| super::lines_above(&shared_pins(), dm)).unwrap_or(0);
+        scroll_with_lines(offset, dm, lines, scroll)
+    }
+
     /// The relocated sync step.
     static SYNC_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
@@ -780,6 +1057,7 @@ mod install {
             let [ptr, len] = unsafe { *pair };
             let on = on();
             if !on.pin_dms || ptr == 0 || len == 0 || len > MAX_ENTRIES {
+                super::lines().listed(&[]);
                 return;
             }
             // SAFETY: the client's own slice of `len` ids, alive while this call returns.
@@ -803,7 +1081,9 @@ mod install {
             // The sections' switch is part of the key: turned on after the first answers, it
             // makes a new copy.
             let key = pins.version().wrapping_mul(2) | u64::from(sections);
-            if let Some(out) = cache.answer(ids, key, reorder) {
+            let out = cache.answer(ids, key, reorder);
+            super::lines().listed(out.unwrap_or(ids));
+            if let Some(out) = out {
                 // SAFETY: as above. The copy has the same ids and lives in the cache.
                 unsafe { *pair = [out.as_ptr() as usize, out.len()] };
             }
@@ -1044,6 +1324,78 @@ mod tests {
     }
 
     #[test]
+    fn the_drawn_view_is_the_last_of_the_windows_stack() {
+        let stack = |len: u64, last: u64| {
+            let words = [
+                (0x100, 0x900),
+                (0x108, len),
+                (0x900, 1 << 32),
+                (0x908, last),
+            ];
+            drawn_view(&Words(words.into_iter().collect()), 0x100)
+        };
+        assert_eq!(stack(2, 3 << 32 | 7), Some(3 << 32 | 7));
+        // None is drawn, no id, and not a list at all.
+        assert_eq!([stack(0, 1 << 32), stack(2, 7)], [None; 2]);
+        assert_eq!(stack(u64::MAX, 1 << 32), None);
+    }
+
+    /// Held by the tests that read whether headers are lines, which one of them switches.
+    static HEADERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// #1526: the header is a line above the DM only in a row that was given the room.
+    #[test]
+    fn an_open_categorys_first_dm_gets_a_line_once_its_row_has_the_room() {
+        let _alone = HEADERS.lock().unwrap_or_else(|e| e.into_inner());
+        let pins = pins();
+        assert!(pins.click_now("pin_dm_to_0", 0, None, Some(60)));
+        assert!(pins.click_now("unpin_dm", 0, None, Some(30)));
+        pins.click_now("pin_dm_to_0", 0, None, Some(61));
+        SECTIONS.store(true, Ordering::Release);
+        LINE_HOOKED.store(true, Ordering::Release);
+        let _ = DRAW_LINE.set(Box::new(|_, _| {}));
+        lines().listed(&[60, 61, 50]);
+        // Two rows above the DMs and the space after them.
+        let heights = |pins: &Pins| [0, 1, 2, 3, 4, 5].map(|row| line_room(pins, row, 6));
+        let line = crate::ui::kit::LIST_LINE;
+        assert_eq!(heights(&pins), [0.0, 0.0, line, 0.0, 0.0, 0.0]);
+        assert_eq!([0, 9].map(|at| lines_above(&pins, at)), [1, 1]);
+        // The DM's own view leaves the header to the list's row.
+        let (out, texts) = run_with(PINS, 60, true, pins.clone());
+        assert_eq!((out, texts.len()), (ORIGINAL, 0));
+        let drawn = |pins: &Pins| {
+            let mut out = ORIGINAL;
+            let at = (&raw mut out) as usize;
+            let words = ORIGINAL.iter().enumerate();
+            let words = Words(words.map(|(i, w)| (at + i * 8, *w)).collect());
+            stand_in::take();
+            // SAFETY: the stand-in builders over a buffer of this test.
+            unsafe { draw_line(&words, &stand_in::BUILDERS, pins, at, 60) };
+            let texts = stand_in::take().into_iter().filter_map(|c| match c {
+                stand_in::Call::Text { text, .. } => Some(text),
+                _ => None,
+            });
+            (out, texts.collect::<Vec<_>>())
+        };
+        let (out, texts) = drawn(&pins);
+        assert_ne!(out, ORIGINAL, "the row was composed");
+        // The whole name, where the chip cuts it.
+        assert!(!texts[0].ends_with('\u{2026}'), "{texts:?}");
+        assert_eq!(texts[1..], ["\u{25be}", "\u{270e}"]);
+        // Collapsed: the header takes the hidden row's place, and the room is taken back.
+        assert!(pins.click_now(MENU_COLLAPSE, 0, None, Some(60)));
+        assert_eq!(heights(&pins), [0.0; 6]);
+        assert_eq!(lines_above(&pins, 9), 0);
+        assert_eq!(drawn(&pins), (ORIGINAL, Vec::new()));
+        // Without the detours no row gets the room.
+        assert!(pins.click_now(MENU_EXPAND, 0, None, Some(60)));
+        assert_eq!(heights(&pins)[2], line);
+        LINE_HOOKED.store(false, Ordering::Release);
+        assert_eq!(heights(&pins), [0.0; 6]);
+        SECTIONS.store(false, Ordering::Release);
+    }
+
+    #[test]
     fn a_change_forces_the_next_sync_only_once_the_stub_is_in() {
         assert!(!force_next_sync(), "no stub: nothing asked");
         set_sync_hooked();
@@ -1094,6 +1446,7 @@ mod tests {
 
     #[test]
     fn a_categorys_first_dm_gets_its_header_and_a_collapsed_ones_rows_go() {
+        let _alone = HEADERS.lock().unwrap_or_else(|e| e.into_inner());
         let pins = pins();
         pins.click_now("pin_dm_to_0", 0, None, Some(31));
         let (out, texts) = run_with(PINS, 30, true, pins.clone());
