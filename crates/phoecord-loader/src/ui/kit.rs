@@ -106,6 +106,9 @@ pub enum Surface {
     /// The chat's typing line: one row, its children centred across it,
     /// exactly [`TYPING_LINE`] px tall, no padding: it must fit the client's own slot.
     TypingLine,
+    /// A line of its own in the DM list: exactly [`LIST_LINE`] px tall, the room its row is
+    /// given for it.
+    ListLine,
     /// A round dot, `size` px across.
     Dot { tone: Tone, size: f32 },
     /// A thin diagonal line from the top right to the bottom left of a `size` px square, drawn
@@ -152,6 +155,8 @@ pub const CHIP_WIDTH: f32 = 56.0;
 /// The height of a [`Surface::TypingLine`]: no more than the slot the client gives its own line
 /// (a taller one spilled over the composer in a DM).
 pub const TYPING_LINE: f32 = 16.0;
+/// The height of a [`Surface::ListLine`].
+pub const LIST_LINE: f32 = 28.0;
 /// How far a [`Surface::TypingLine`] sits above the bottom of its slot, as the native line's gap
 /// over the composer.
 pub const TYPING_LIFT: f32 = 6.0;

@@ -9,8 +9,8 @@
 use super::element::{Block, Builders, Child, Click, Hover as BlockHover, intern};
 use super::style::{Align, Border, Direction, Edges, Hsla, Justify, Length, Style};
 use crate::ui::kit::{
-    Axis, Boxed, CHIP_WIDTH, Hover, ICON_BUTTON, Node, RAIL_BUTTON, RAIL_TAB, Size, Surface,
-    TYPING_INDENT, TYPING_LIFT, TYPING_LINE, Tone,
+    Axis, Boxed, CHIP_WIDTH, Hover, ICON_BUTTON, LIST_LINE, Node, RAIL_BUTTON, RAIL_TAB, Size,
+    Surface, TYPING_INDENT, TYPING_LIFT, TYPING_LINE, Tone,
 };
 
 /// How opaque each surface's tint is.
@@ -192,6 +192,13 @@ pub fn surface_style(surface: Surface, axis: Axis, gap: f32) -> Style {
             padding: Some(Edges::xy(LINK_PAD_X, LINK_PAD_Y)),
             margin: Some(Edges::xy(-LINK_PAD_X, -LINK_PAD_Y)),
             pointer: true,
+            ..base
+        },
+        Surface::ListLine => Style {
+            padding: Some(Edges::xy(16.0, 0.0)),
+            height: Some(Length::Px(LIST_LINE)),
+            max_height: Some(Length::Px(LIST_LINE)),
+            shrink: Some(0.0),
             ..base
         },
         Surface::TypingLine => Style {

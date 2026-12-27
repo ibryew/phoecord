@@ -15,7 +15,7 @@
 //! The plugin counts when it was on at start ([`On`]); PinDMs' pins are read live.
 
 use crate::theme::Theme;
-use crate::ui::kit::{Node, Press, Size, Surface, Tone};
+use crate::ui::kit::{LIST_LINE, Node, Press, Size, Surface, Tone};
 use phoecord_plugins::pin_dms::Header;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -50,6 +50,13 @@ pub fn dm_header(index: usize, header: &Header) -> Node {
     header_node(index, header, &header.name).fill()
 }
 
+/// The same header on a line of its own above the category's first DM.
+pub fn dm_line(index: usize, header: &Header) -> Node {
+    header_node(index, header, &header.name)
+        .surface(Surface::ListLine)
+        .fill()
+}
+
 /// The longest category name the chip over a DM row shows, in characters.
 pub const CHIP_NAME: usize = 14;
 
@@ -79,8 +86,9 @@ pub fn note_theme(theme: &Theme) {
     FILL.store(chip_fill(theme), Ordering::Relaxed);
 }
 
-/// The same header as a small chip drawn over the right of the category's first DM row: a DM
-/// row has a fixed height, so a line above it would push the row's content onto the next row.
+/// The same header as a small chip drawn over the right of the category's first DM row, for a
+/// row that cannot be given the room for a line ([`dm_line`]), which would push the row's content onto
+/// the next row.
 /// The chip has a solid fill, so that it can be read over a name plate.
 pub fn dm_chip(index: usize, header: &Header) -> Node {
     let name: String = if header.name.chars().count() > CHIP_NAME {
@@ -204,9 +212,142 @@ impl DmCache {
     }
 }
 
+/// Which of the DM list's rows draws which DM.
+#[derive(Default)]
+pub struct Lines {
+    /// The DM ids as the list was last given them, in its order.
+    ids: Vec<u64>,
+    /// The list's row that draws the first of [`Lines::ids`], once a sync told it.
+    first: Option<usize>,
+}
+
+impl Lines {
+    pub const fn new() -> Self {
+        Lines {
+            ids: Vec::new(),
+            first: None,
+        }
+    }
+
+    /// The list was given these ids (none when PinDMs leaves the list alone).
+    pub fn listed(&mut self, ids: &[u64]) {
+        if self.ids != ids {
+            self.ids = ids.to_vec();
+        }
+    }
+
+    /// The DM drawn by the list's row `row` of `rows`, as its sync counts them: the DMs come last
+    /// but for one row, the space after them.
+    pub fn dm_of(&mut self, row: usize, rows: usize) -> Option<u64> {
+        if let Some(first) = rows.checked_sub(self.ids.len() + 1) {
+            self.first = Some(first);
+        }
+        self.drawn(row)
+    }
+
+    /// Whether a sync told which rows draw the DMs.
+    pub fn known(&self) -> bool {
+        self.first.is_some()
+    }
+
+    /// The DM the list draws as its row `row`.
+    pub fn drawn(&self, row: usize) -> Option<u64> {
+        self.ids.get(row.checked_sub(self.first?)?).copied()
+    }
+
+    /// The list's DMs down to number `at`, its own included.
+    pub fn down_to(&self, at: usize) -> &[u64] {
+        &self.ids[..at.saturating_add(1).min(self.ids.len())]
+    }
+}
+
+/// The height the client's `dm_list_scroll_to` takes every DM row for, before the zoom.
+const SCROLL_ROW: f64 = 44.0;
+
+/// The DM list's offset that shows its DM number `at` under `lines` header lines, from the
+/// client's own `scroll(offset, at)`, which counts no lines: asked for a list without them, the
+/// lines added back. The zoom is read off the client's answers, how far apart it puts two
+/// neighbouring rows.
+pub fn scroll_with_lines(
+    offset: f64,
+    at: usize,
+    lines: usize,
+    scroll: impl Fn(f64, usize) -> f64,
+) -> f64 {
+    // Scrolled far past every row, the client answers with a row's own top.
+    const FAR: f64 = 1e12;
+    if lines == 0 {
+        return scroll(offset, at);
+    }
+    // The first row's margin is cut at 0, so not asked for.
+    let row = scroll(FAR, at + 2) - scroll(FAR, at + 1);
+    if !(SCROLL_ROW * 0.2..SCROLL_ROW * 5.0).contains(&row) {
+        return scroll(offset, at);
+    }
+    let room = lines as f64 * f64::from(LIST_LINE) * (row / SCROLL_ROW);
+    scroll(offset - room, at) + room
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The client's rule: 44 px rows with a margin of 8 px, at `zoom`, in a view of 200 px.
+    fn client(zoom: f64) -> impl Fn(f64, usize) -> f64 {
+        move |offset, at| {
+            let top = at as f64 * 44.0 * zoom;
+            let bottom = top + 60.0 * zoom;
+            if offset <= top && offset + 200.0 >= bottom {
+                offset
+            } else if offset > top {
+                top
+            } else {
+                bottom - 200.0
+            }
+        }
+    }
+
+    #[test]
+    fn a_selected_dm_scrolls_into_view_under_the_lines_above_it() {
+        for zoom in [1.0, 0.8, 1.5] {
+            let scroll = client(zoom);
+            // No lines: the client's own answer.
+            assert_eq!(scroll_with_lines(0.0, 9, 0, &scroll), scroll(0.0, 9));
+            let room = 2.0 * f64::from(LIST_LINE) * zoom;
+            // Below the view: its bottom is two lines further down.
+            let down = scroll_with_lines(0.0, 9, 2, &scroll);
+            assert!((down - (scroll(0.0, 9) + room)).abs() < 1e-3);
+            // Above the view: so is its top.
+            let up = scroll_with_lines(5000.0, 9, 2, &scroll);
+            assert!((up - (9.0 * 44.0 * zoom + room)).abs() < 1e-3);
+            // In view already: nothing moves.
+            let kept = scroll_with_lines(up, 9, 2, &scroll);
+            assert!((kept - up).abs() < 1e-3);
+        }
+        // An answer that is no row's height: the client's own.
+        assert_eq!(scroll_with_lines(3.0, 1, 2, |offset, _| offset), 3.0);
+    }
+
+    #[test]
+    fn a_row_is_matched_to_its_dm_from_the_end_of_the_list() {
+        let mut lines = Lines::default();
+        lines.listed(&[7, 8, 9]);
+        assert_eq!(lines.dm_of(0, 2), None, "fewer rows than DMs");
+        assert!(!lines.known() && lines.drawn(0).is_none());
+        // Three rows above the DMs, one after them.
+        let dms: Vec<_> = (0..8).map(|row| lines.dm_of(row, 7)).collect();
+        assert_eq!(
+            dms,
+            [None, None, None, Some(7), Some(8), Some(9), None, None]
+        );
+        // Drawn by the same rows, a DM more or not.
+        lines.listed(&[7, 8, 9, 10]);
+        assert_eq!((lines.drawn(3), lines.drawn(6)), (Some(7), Some(10)));
+        lines.listed(&[7, 8, 9]);
+        assert_eq!([0, 2, 50].map(|at| lines.down_to(at).len()), [1, 3, 3]);
+        lines.listed(&[]);
+        assert_eq!(lines.dm_of(2, 4), None);
+    }
 
     const BOTH: On = On { pin_dms: true };
 
