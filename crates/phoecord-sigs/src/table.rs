@@ -71,6 +71,8 @@ pub const NAMES: &[&str] = &[
     "last_editable_pick",
     "dm_list_ids",
     "dm_list_sync",
+    "dm_list_row_height",
+    "dm_list_scroll_to",
     "volume_user_ceiling",
     "volume_stream_ceiling",
     "volume_engine_ceiling",

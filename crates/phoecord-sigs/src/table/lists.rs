@@ -17,6 +17,15 @@
 //! list. PinDMs sets `force` on the first such call after a change of its categories, so the
 //! list takes the new order at once, as it does after a real change of the DM data.
 //!
+//! `dm_list_row_height` is `(row, section state, rows) -> f32`, the height the sync gives a row it
+//! hands the virtual list, before the zoom: a top row's own, a DM row's, or the space after the
+//! last one. The list places its rows, their clicks and its scrolling by these heights. PinDMs
+//! adds its header line's to a category's first DM.
+//!
+//! `dm_list_scroll_to` is `(offset: f64, view: f64, some: bool, dm, rows above) -> f64`: the
+//! offset that shows the DM just selected. It takes every DM for one height, so PinDMs adds its
+//! header lines above that DM. Both are Windows only for now ([`crate::check`]).
+//!
 //! `rail_items_clone` has no structural locator yet: nothing tells the rail's item copy from the
 //! other `to_vec`s of 0x48-byte items (about 600 on 0.1.0.2498 and 2.0.x).
 
@@ -42,10 +51,137 @@ pub fn names(ix: &Index<'_>, rva: &dyn Fn(usize) -> usize) -> Vec<(String, Found
         .as_ref()
         .map_err(Clone::clone)
         .and_then(|&ids| dm_list_sync(ix, ids));
+    // Both are told by the sync, the step's callee that reads the ids.
+    let of_sync = |find: fn(&Index<'_>, usize, &Func<'_>) -> Found<usize>| {
+        let (ids, step) = (ids.clone()?, sync.clone()?);
+        let syncs = ix.func(step)?.calls();
+        let syncs = syncs
+            .into_iter()
+            .filter(|&callee| calls_of(ix, callee, ids) >= SYNC_IDS_CALLS)
+            .collect::<Vec<_>>();
+        find(ix, ids, &ix.func(crate::only(syncs, "dm list sync")?)?)
+    };
+    let height = of_sync(|ix, _, sync| dm_list_row_height(ix, sync));
+    let scroll = of_sync(dm_list_scroll_to);
     vec![
         ("dm_list_ids".to_owned(), ids.map(rva)),
         ("dm_list_sync".to_owned(), sync.map(rva)),
+        ("dm_list_row_height".to_owned(), height.map(rva)),
+        ("dm_list_scroll_to".to_owned(), scroll.map(rva)),
     ]
+}
+
+/// How many times the function at `caller` calls `callee`.
+fn calls_of(ix: &Index<'_>, caller: usize, callee: usize) -> usize {
+    ix.func(caller)
+        .map_or(0, |f| f.calls().iter().filter(|&&c| c == callee).count())
+}
+
+/// The largest `dm_list_row_height`.
+const ROW_HEIGHT: usize = 0x80;
+/// How many calls below the sync the row heights are asked for: it collects the row specs, which
+/// extends a `Vec`, which asks for each row's height.
+const HEIGHT_DEPTH: usize = 3;
+/// The largest `dm_list_scroll_to`.
+const SCROLL_TO: usize = 0x200;
+/// How many times `dm_list_scroll_to` reads the zoom (the row's height and both margins).
+const SCROLL_ZOOMS: usize = 3;
+
+/// What the functions that draw a DM row (the loaders of `dm-item`) call.
+fn row_callees(ix: &Index<'_>) -> Vec<usize> {
+    let mut callees = ix
+        .literal(DM_ITEM)
+        .iter()
+        .flat_map(Func::calls)
+        .collect::<Vec<_>>();
+    callees.sort_unstable();
+    callees.dedup();
+    callees
+}
+
+/// Among the functions up to [`HEIGHT_DEPTH`] calls below `sync`, the small one with one call
+/// site that reads its second argument (the section's state: a word and, right after it, a byte)
+/// and calls only the two functions the drawn rows take their heights from too: a top row's and
+/// a DM row's.
+fn dm_list_row_height(ix: &Index<'_>, sync: &Func<'_>) -> Found<usize> {
+    let drawn = row_callees(ix);
+    let mut seen = vec![sync.start];
+    let mut level = vec![sync.start];
+    for _ in 0..HEIGHT_DEPTH {
+        let mut below = level
+            .iter()
+            .filter_map(|&at| ix.func(at).ok())
+            .flat_map(|f| f.calls())
+            .filter(|at| !seen.contains(at))
+            .collect::<Vec<_>>();
+        below.sort_unstable();
+        below.dedup();
+        seen.extend(&below);
+        level = below;
+    }
+    let found = seen
+        .into_iter()
+        .filter(|&at| ix.func(at).is_ok_and(|f| height_shape(ix, &f, &drawn)))
+        .collect();
+    crate::only(found, "dm list row height")
+}
+
+/// Whether `func` has `dm_list_row_height`'s shape (see [`dm_list_row_height`]).
+fn height_shape(ix: &Index<'_>, func: &Func<'_>, drawn: &[usize]) -> bool {
+    if func.size() > ROW_HEIGHT {
+        return false;
+    }
+    let mut calls = func.calls();
+    calls.sort_unstable();
+    calls.dedup();
+    if calls.len() != 2 || !calls.iter().all(|c| drawn.contains(c)) {
+        return false;
+    }
+    let Some(state) = ix.isa.arg(1) else {
+        return false;
+    };
+    let reads = |size: u8| {
+        func.steps()
+            .into_iter()
+            .filter_map(|step| match step.op {
+                Op::Load {
+                    base,
+                    offset,
+                    size: s,
+                    ..
+                } if base == state && s == size => Some(offset),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let bytes = reads(1);
+    reads(8).iter().any(|at| bytes.contains(&(at + 8))) && ix.call_sites(func.start).len() == 1
+}
+
+/// The function called once, by the sync's callee that reads the ids again (it follows the
+/// selected DM), that calls nothing but the zoom's reader, [`SCROLL_ZOOMS`] times; a drawn DM
+/// row reads the zoom too.
+fn dm_list_scroll_to(ix: &Index<'_>, ids: usize, sync: &Func<'_>) -> Found<usize> {
+    let drawn = row_callees(ix);
+    let mut found = sync
+        .calls()
+        .into_iter()
+        .filter(|&at| calls_of(ix, at, ids) >= 2)
+        .filter_map(|at| ix.func(at).ok())
+        .flat_map(|follow| follow.calls())
+        .filter(|&at| {
+            ix.func(at).is_ok_and(|f| {
+                let calls = f.calls();
+                f.size() <= SCROLL_TO
+                    && calls.len() == SCROLL_ZOOMS
+                    && calls.iter().all(|c| *c == calls[0])
+                    && drawn.contains(&calls[0])
+            }) && ix.call_sites(at).len() == 1
+        })
+        .collect::<Vec<_>>();
+    found.sort_unstable();
+    found.dedup();
+    crate::only(found, "dm list scroll to")
 }
 
 /// How many times the section's sync calls `dm_list_ids` (the row count, the shown range, the

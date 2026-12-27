@@ -317,6 +317,9 @@ const WINDOWS_ONLY: &[&str] = &[
     "mark_shape",
     "mark_at_rest",
     "on_mobile",
+    // PinDMs' header line above a category's first DM (`hooks::lists`).
+    "dm_list_row_height",
+    "dm_list_scroll_to",
 ];
 const MACOS_ONLY: &[&str] = &["access_gate", "access_enforced"];
 /// Plugin targets of Linux only (NoMiddleClickPaste's primary selection): elsewhere, and on a
