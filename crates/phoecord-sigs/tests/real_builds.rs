@@ -920,6 +920,30 @@ fn the_context_menus_hook_sites_are_found_on_the_given_builds() {
     }
 }
 
+/// PinDMs' group chats (#1584): a group chat's menu builder and its "Edit Group" handler are
+/// found on each given Windows and Linux build whose menu records are 0x220 bytes or more.
+#[test]
+fn the_group_chat_menu_is_found_on_the_given_builds() {
+    let builds = ["PHOECORD_PHOENIX_EXE", "PHOECORD_PHOENIX_ELF"].map(std::env::var_os);
+    for path in builds.iter().flatten().flat_map(std::env::split_paths) {
+        let name = path.display().to_string();
+        let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let parsed = BinaryFile::parse(&name, &data).unwrap_or_else(|e| panic!("{e}"));
+        let isa = parsed
+            .desktop_isa()
+            .unwrap_or_else(|| panic!("{name}: not a desktop client"));
+        let ix = Index::new(parsed.image(), isa);
+        let menu = phoecord_sigs::locate::menu::message_context_menu(&ix)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        if menu.layout.size < 0x220 {
+            continue;
+        }
+        let group = phoecord_sigs::table::menus::group_menu(&ix, &menu)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        eprintln!("{name}: {group:x?}");
+    }
+}
+
 /// RoleColorEverywhere's `memberList` (P.57): the member list's role group header builder is found
 /// through the item builder's `member-group-host-{}-{}` and the members label it formats, and it
 /// reads the header's colour at `channels-default`'s palette slot. Stable 2.0.x only; builds

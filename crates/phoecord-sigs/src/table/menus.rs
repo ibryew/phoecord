@@ -232,6 +232,22 @@ pub fn target_names(ix: &Index<'_>, rva: &dyn Fn(usize) -> usize) -> Vec<(String
     };
     names.push(("dm_menu_builder".to_owned(), dm.map(rva)));
     names.push(("dm_menu_inline".to_owned(), inline.map(rva)));
+    let group = menu
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|m| group_menu(ix, m));
+    for (name, pick) in [
+        (
+            "group_menu_builder",
+            (|g: &GroupMenu| g.builder) as fn(&_) -> _,
+        ),
+        ("group_menu_anchor", |g: &GroupMenu| g.anchor),
+    ] {
+        names.push((
+            name.to_owned(),
+            group.as_ref().map_err(Clone::clone).map(|g| rva(pick(g))),
+        ));
+    }
     // Taken from the server builder alone: on a build whose message menu inlines its push
     // (Canary 2.0.101441) the menus' push sites miss, but the server menu is hooked without one.
     let parts = server_parts(ix);
@@ -304,6 +320,68 @@ pub fn dm_menu_inline(ix: &Index<'_>, push: usize) -> Found<usize> {
     locate::hookable(ix, caller.start)?;
     Ok(caller.start)
 }
+
+/// The menu of a group chat in the DM list (#1584): `fn(out: &mut Vec<MenuItem>, channel, cx)`, the
+/// group's channel id by value, its finished Vec in `out`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupMenu {
+    /// The builder (`group_menu_builder`).
+    pub builder: usize,
+    /// The vtable of its "Edit Group" click handler (`group_menu_anchor`): the menu's records have
+    /// no element ids, and their labels are translated.
+    pub anchor: usize,
+}
+
+/// [`GroupMenu`]: the builder is the one function that pushes `MenuItem`s itself (at least
+/// [`DM_PUSHES`] calls of the message menu's `vec_push`) and names all of [`GROUP_KEYS`]. The DM
+/// row's own view names the first alone, a favourite DM's menu the second, a channel's the third.
+/// It is reached through a pointer, so it has no direct caller to start from. The anchor is the
+/// vtable stored by the first call after the "Edit Group" key that makes a click handler.
+pub fn group_menu(ix: &Index<'_>, menu: &locate::menu::MessageMenu) -> Found<GroupMenu> {
+    let [leave, edit, copy] = GROUP_KEYS.map(|key| ix.literal(key));
+    let has = |of: &crate::index::Funcs<'_>, start: usize| of.iter().any(|f| f.start == start);
+    let found: Vec<usize> = leave
+        .iter()
+        .filter(|f| has(&edit, f.start) && has(&copy, f.start))
+        .filter(|f| {
+            let calls = f.calls();
+            calls.iter().filter(|&&c| c == menu.vec_push).count() >= DM_PUSHES
+        })
+        .map(|f| f.start)
+        .collect();
+    let builder =
+        crate::one("the group chat menu builder", &found).map_err(|e| format!("{e} {found:x?}"))?;
+    locate::hookable(ix, builder)?;
+    let func = ix.func(builder)?;
+    let keys = ix.text(EDIT_GROUP_KEY);
+    let key = func
+        .steps()
+        .iter()
+        .find(|s| matches!(s.op, Op::Addr { target, .. } if keys.contains(&target)))
+        .map(|s| s.at)
+        .ok_or("the group chat menu loads no Edit Group key")?;
+    let field = menu.layout.on_click + 8;
+    let anchor = func
+        .calls_at()
+        .into_iter()
+        .filter(|&(at, _)| at > key)
+        .take(EDIT_GROUP_REACH)
+        .find_map(
+            |(_, callee)| match stored_vtables(ix, callee, field, true)[..] {
+                [vtable] => Some(vtable),
+                _ => None,
+            },
+        )
+        .ok_or("no click handler follows the group chat menu's Edit Group key")?;
+    Ok(GroupMenu { builder, anchor })
+}
+
+/// The translation key of the group chat menu's "Edit Group", its anchor.
+const EDIT_GROUP_KEY: &[u8] = b"EDIT_GDM";
+/// The translation keys only the group chat menu's builder names together ([`group_menu`]).
+const GROUP_KEYS: [&[u8]; 3] = [b"LEAVE_GROUP_DM", EDIT_GROUP_KEY, b"COPY_ID_CHANNEL"];
+/// How many calls after its key the entry is made in: the label's translation, then the entry.
+const EDIT_GROUP_REACH: usize = 3;
 
 /// The fewest `MenuItem` pushes taken for a menu builder ([`dm_menu_builder`]; 2.0.101989's DM
 /// builder has 13).
@@ -496,13 +574,13 @@ fn rows_steps_among(ix: &Index<'_>, callees: Vec<usize>, item_size: usize) -> Ve
 }
 
 /// Whether `at` holds a closure's `dyn Fn` vtable: its drop glue, its size and alignment, then its
-/// call slots (code).
-fn closure_vtable(ix: &Index<'_>, at: usize) -> bool {
+/// call slots (code). With `no_drop`, one without drop glue too (null: the closure owns nothing).
+fn closure_vtable(ix: &Index<'_>, at: usize, no_drop: bool) -> bool {
     const SIZE: usize = 0x1000;
     let word = |i: usize| ix.image.read_usize(at + i * 8);
     let code = |i: usize| word(i).is_some_and(|f| ix.image.is_code(f));
     !ix.image.is_code(at)
-        && code(0)
+        && (code(0) || no_drop && word(0) == Some(0))
         && word(1).is_some_and(|size| size < SIZE)
         && word(2).is_some_and(|align| align.is_power_of_two() && align <= 16)
         && code(3)
@@ -512,8 +590,6 @@ fn closure_vtable(ix: &Index<'_>, at: usize) -> bool {
 /// two calls down.
 fn handler_vtable(ix: &Index<'_>, helper: usize, field: usize) -> Found<usize> {
     const DEPTH: usize = 3;
-    let field = isize::try_from(field).map_err(|e| e.to_string())?;
-    let frame = [ix.isa.sp(), 5];
     let mut seen = std::collections::HashSet::new();
     let mut frontier = vec![helper];
     let mut found = Vec::new();
@@ -524,36 +600,7 @@ fn handler_vtable(ix: &Index<'_>, helper: usize, field: usize) -> Found<usize> {
                 continue;
             }
             let Ok(func) = ix.func(start) else { continue };
-            let mut addr: [Option<usize>; 32] = [None; 32];
-            for step in func.steps() {
-                if let Op::Store {
-                    value: Value::Reg(reg),
-                    base,
-                    offset,
-                    size: 8,
-                } = step.op
-                    && offset == field
-                    && !frame.contains(&base)
-                {
-                    // A function's address or another table stored there is something else.
-                    found.extend(
-                        addr.get(usize::from(reg))
-                            .copied()
-                            .flatten()
-                            .filter(|&target| closure_vtable(ix, target)),
-                    );
-                }
-                for (reg, held) in addr.iter_mut().enumerate() {
-                    if step.writes & (1 << reg) != 0 {
-                        *held = None;
-                    }
-                }
-                if let Op::Addr { reg, target } = step.op
-                    && let Some(held) = addr.get_mut(usize::from(reg))
-                {
-                    *held = Some(target);
-                }
-            }
+            found.extend(stored_vtables(ix, start, field, false));
             next.extend(func.calls());
         }
         if !found.is_empty() {
@@ -564,6 +611,48 @@ fn handler_vtable(ix: &Index<'_>, helper: usize, field: usize) -> Found<usize> {
     found.sort_unstable();
     found.dedup();
     crate::one("the Copy Link handler's vtable", &found).map_err(|e| format!("{e} {found:x?}"))
+}
+
+/// The closure vtables ([`closure_vtable`]) `func` itself stores at `field` of a record (not the frame).
+fn stored_vtables(ix: &Index<'_>, func: usize, field: usize, no_drop: bool) -> Vec<usize> {
+    let (Ok(func), Ok(field)) = (ix.func(func), isize::try_from(field)) else {
+        return Vec::new();
+    };
+    let frame = [ix.isa.sp(), 5];
+    let mut found = Vec::new();
+    let mut addr: [Option<usize>; 32] = [None; 32];
+    for step in func.steps() {
+        if let Op::Store {
+            value: Value::Reg(reg),
+            base,
+            offset,
+            size: 8,
+        } = step.op
+            && offset == field
+            && !frame.contains(&base)
+        {
+            // A function's address or another table stored there is something else.
+            found.extend(
+                addr.get(usize::from(reg))
+                    .copied()
+                    .flatten()
+                    .filter(|&target| closure_vtable(ix, target, no_drop)),
+            );
+        }
+        for (reg, held) in addr.iter_mut().enumerate() {
+            if step.writes & (1 << reg) != 0 {
+                *held = None;
+            }
+        }
+        if let Op::Addr { reg, target } = step.op
+            && let Some(held) = addr.get_mut(usize::from(reg))
+        {
+            *held = Some(target);
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// Discord 2.0.x's server menu functions the loader hooks besides its push sites, each found from

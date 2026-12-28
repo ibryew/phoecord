@@ -271,6 +271,8 @@ pub const OPTIONAL_TABLE: &[&str] = &[
     "channel_menu_anchor",
     "dm_menu_builder",
     "dm_menu_inline",
+    "group_menu_builder",
+    "group_menu_anchor",
     "user_panel_wrap",
     "settings_sidebar_clone_context",
     "avatar_render_2",
