@@ -182,6 +182,7 @@ fn has_line(pins: &Pins, dm: u64) -> bool {
 
 /// What the DM list's row `row` of `rows` gets on top of its own height: the header line's, for
 /// an open category's first DM.
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 fn line_room(pins: &Pins, row: usize, rows: usize) -> f32 {
     let dm = lines().dm_of(row, rows);
     match dm {
