@@ -80,3 +80,4 @@ These do not hold 1.6.0 back.
 | **4.5.9** | Custom plugin sources (a user's wish, #1541) | Nanda | ✅ closed (2026-12-27) |
 | **4.5.10** | The community catalog as a page of its own, inside Discord and in the window | Nanda | ✅ closed (2026-12-27) |
 | **4.5.11** | PinDMs: an open category's header on a line of its own, as in Vencord (#1526). Windows | ibryew | ✅ closed (2026-12-28) |
+| **4.5.12** | PinDMs: group chats in the categories, from their own menu (#1584). Windows and Linux | ibryew | ✅ closed (2026-12-28) |
