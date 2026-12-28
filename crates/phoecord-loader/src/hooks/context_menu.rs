@@ -369,6 +369,13 @@ static USER_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static DM_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static DM_CHANNEL: AtomicU64 = AtomicU64::new(0);
 pub(super) static DM_PENDING: AtomicBool = AtomicBool::new(false);
+/// A group chat's menu (#1584): its builder's original, the vtable of its anchor's click handler,
+/// and the group whose finished menu is getting PhoeCord's entries right now (0: none).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+static GROUP_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+static GROUP_ANCHOR: AtomicUsize = AtomicUsize::new(0);
+static GROUP_CHANNEL: AtomicU64 = AtomicU64::new(0);
 /// The server menu's id dispatcher's original (Discord 2.0.x, [`IdSource::Dispatcher`]).
 static DISPATCH_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 /// The server menu's submenu builder's original (Discord 2.0.x, [`IdSource::Dispatcher`]).
@@ -509,6 +516,8 @@ const LOG_TRANSLATE_APPEND: u32 = 1 << 26;
 const LOG_DISMISS_APPEND: u32 = 1 << 27;
 const LOG_HANDLERS_FULL: u32 = 1 << 28;
 const LOG_OWNED: u32 = 1 << 29;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const LOG_FIRST_GROUP: u32 = 1 << 31;
 
 /// How often the entry list is asked for again (plugins turned on or off, a language change).
 const REFRESH: Duration = Duration::from_secs(3);
@@ -1865,6 +1874,91 @@ extern "C" fn on_dm(user: u64, channel: u64) {
     );
 }
 
+/// Detours the builder of a group chat's menu at `entry` (#1584; `phoecord-sigs`'
+/// `group_menu_builder`), `fn(out: &mut Vec<MenuItem>, channel, cx) -> out`: PhoeCord's entries go
+/// into the Vec it returns, right after the record whose click handler has the vtable `anchor`
+/// ("Edit Group", `group_menu_anchor`). Call after [`prepare`], before the set is installed.
+///
+/// # Safety
+/// `entry` must be the entry of that builder in the client's code, whole relocatable instructions
+/// first.
+#[cfg(not(target_os = "macos"))]
+pub unsafe fn hook_group_builder(
+    set: &mut HookSet,
+    entry: usize,
+    anchor: usize,
+) -> Result<(), HookError> {
+    if STATE.get().and_then(grow_user_menu).is_none() {
+        return Err(HookError::Detour(
+            "no grow-mode user menu is prepared".into(),
+        ));
+    }
+    GROUP_ANCHOR.store(anchor, Ordering::Release);
+    // SAFETY: forwarded from the caller's contract; the detour has the function's signature.
+    let hook = unsafe { set.add(entry as *const (), group_entry as *const ()) }?;
+    note_site("group chat menu builder", entry);
+    GROUP_ORIGINAL.store(hook.original() as usize, Ordering::Release);
+    Ok(())
+}
+
+/// The user menu's hook on a grow-mode build, whose entries DM rows and group chats get too.
+fn grow_user_menu(state: &State) -> Option<&Menu> {
+    (state.menus.iter()).find(|m| m.kind == MenuKind::User && m.grow.is_some())
+}
+
+#[cfg(not(target_os = "macos"))]
+type GroupBuilder = unsafe extern "C-unwind" fn(usize, u64, usize) -> usize;
+
+/// The detour on the group chat menu's builder: builds the menu, then [`on_group`].
+#[cfg(not(target_os = "macos"))]
+unsafe extern "C-unwind" fn group_entry(out: usize, channel: u64, cx: usize) -> usize {
+    // SAFETY: the relocated original, stored before the detour went in, with the arguments the
+    // client gave.
+    let built = unsafe {
+        std::mem::transmute::<usize, GroupBuilder>(GROUP_ORIGINAL.load(Ordering::Acquire))(
+            out, channel, cx,
+        )
+    };
+    on_group(out, channel);
+    built
+}
+
+/// The menu of the group chat `channel` was built into the `Vec<MenuItem>` at `vec`: the user
+/// menu's entries that fit a group ([`offered`]) go in.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn on_group(vec: usize, channel: u64) {
+    count_call(CALL_USER);
+    let Some(state) = STATE.get() else { return };
+    if !layout::plausible_user_id(channel) {
+        return;
+    }
+    state.breaker.guard(
+        &state.log,
+        || (),
+        || {
+            // The menu open now is no user's: no later Vec is the last user menu's.
+            USER_BUILT_AT.store(0, Ordering::Relaxed);
+            DM_PENDING.store(false, Ordering::Relaxed);
+            let Some(menu) = grow_user_menu(state) else {
+                return;
+            };
+            let anchor = Anchor::Vtable(GROUP_ANCHOR.load(Ordering::Acquire));
+            GROUP_CHANNEL.store(channel, Ordering::Relaxed);
+            let put = grow::insert_at(state, menu, vec, anchor);
+            GROUP_CHANNEL.store(0, Ordering::Relaxed);
+            once(state, LOG_FIRST_GROUP, || match put {
+                Ok(n) => {
+                    format!("context menu: first group chat menu built, {n} entr(y/ies) put in")
+                }
+                Err(why) => format!(
+                    "context menu: a group chat's menu got no entries ({})",
+                    why.name()
+                ),
+            });
+        },
+    );
+}
+
 /// The channel a user menu's click goes with: the DM row's whose menu it is, else the chat open.
 fn user_menu_channel() -> Option<u64> {
     match DM_CHANNEL.load(Ordering::Relaxed) {
@@ -2435,6 +2529,15 @@ fn click_of(menu: &Menu, template: &[u8]) -> Option<MenuClick> {
         return Some(MenuClick::Server { guild_id: 0 });
     }
     if menu.kind == MenuKind::User && menu.closure.is_none() {
+        // A group chat is known by its channel: its menu names no user.
+        let group = GROUP_CHANNEL.load(Ordering::Relaxed);
+        if group != 0 {
+            return Some(MenuClick::User {
+                user_id: 0,
+                guild_id: None,
+                channel_id: Some(group),
+            });
+        }
         let (user, guild) = (
             USER.load(Ordering::Relaxed),
             USER_GUILD.load(Ordering::Relaxed),
@@ -2481,9 +2584,13 @@ fn click_of(menu: &Menu, template: &[u8]) -> Option<MenuClick> {
 /// PermissionsViewer's user entry needs a server (Vencord adds it only with a `guildId`),
 /// ExportMessages' user entry is for a DM, so it needs no server,
 /// FakeDeafen's is only in your own voice row's menu ([`own_voice_row`]), and
+/// a group chat's menu (user id 0) has PinDMs' alone, the one entry that needs no user, and
 /// some entries fit only some messages or channels ([`super::menu_gate`]), and a message entry may
 /// declare a condition ([`MenuWhen`]).
 fn offered(slot: &Slot, click: &MenuClick, grouped: bool) -> bool {
+    if matches!(click, MenuClick::User { user_id: 0, .. }) && slot.plugin != pin_dms::PLUGIN_ID {
+        return false;
+    }
     let target = match click {
         MenuClick::Message { message_id, .. } => Some(*message_id),
         MenuClick::Channel { channel_id, .. } => Some(*channel_id),
@@ -3624,6 +3731,46 @@ mod tests {
         assert!(!offered(&export, &click(Some(3)), false));
     }
 
+    /// A group chat's menu (#1584) names no user: PinDMs' entry alone is offered there, and its
+    /// click goes with the group's channel.
+    #[test]
+    fn a_group_chats_menu_offers_pin_dms_alone_and_clicks_with_its_channel() {
+        let slot = |plugin: &str, entry: &str| Slot {
+            index: 0,
+            plugin: plugin.into(),
+            entry: entry.into(),
+            label: "label",
+            menu: MenuKind::User,
+            icon_name: None,
+            icon: None,
+            when: MenuWhen::Always,
+            rc: 0,
+            id: Default::default(),
+        };
+        let group = 1_451_234_567_890_123_457_u64;
+        let click = MenuClick::User {
+            user_id: 0,
+            guild_id: None,
+            channel_id: Some(group),
+        };
+        assert!(offered(
+            &slot(pin_dms::PLUGIN_ID, "pin_dm_new"),
+            &click,
+            true
+        ));
+        assert!(!offered(
+            &slot(pin_dms::PLUGIN_ID, "unpin_dm"),
+            &click,
+            true
+        ));
+        for (plugin, entry) in [
+            ("view_icons", "view_avatar"),
+            (phoecord_plugins::export_messages::PLUGIN_ID, "export_dm"),
+        ] {
+            assert!(!offered(&slot(plugin, entry), &click, true), "{plugin}");
+        }
+    }
+
     /// What the stand-in originals below were called with.
     #[cfg(target_os = "macos")]
     static SEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
@@ -3801,6 +3948,18 @@ mod tests {
             click,
             Some(MenuClick::User {
                 user_id: user,
+                guild_id: None,
+                channel_id: Some(dm)
+            })
+        );
+        // A group chat's menu (#1584): no user, whoever's menu was open before.
+        GROUP_CHANNEL.store(dm, Ordering::Relaxed);
+        let click = click_of(&user_menu(), &[]);
+        GROUP_CHANNEL.store(0, Ordering::Relaxed);
+        assert_eq!(
+            click,
+            Some(MenuClick::User {
+                user_id: 0,
                 guild_id: None,
                 channel_id: Some(dm)
             })

@@ -3190,6 +3190,31 @@ pub fn server_records(
     })
 }
 
+/// The menu of a group chat in the DM list (#1584) gets the user menu's entries that need no
+/// user (PinDMs'), on a build whose menu builders inline their push. Call after
+/// `context_menu::prepare`, before `set` is installed.
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+pub fn hook_group_menu(
+    log: &Logger,
+    set: &mut crate::hook::HookSet,
+    found: &dyn Fn(&str) -> Option<Result<usize, String>>,
+) {
+    let at = |name: &str| found(name).unwrap_or_else(|| Err("not located".into()));
+    let hooked = at("group_menu_builder").and_then(|builder| {
+        let anchor = at("group_menu_anchor")?;
+        // SAFETY: the unique match of the group chat menu's builder in this image, checked to be
+        // hookable, with the signature the detour has.
+        unsafe { crate::hooks::context_menu::hook_group_builder(set, builder, anchor) }
+            .map_err(|e| e.to_string())
+    });
+    match hooked {
+        Ok(()) => log.log("context menu: group chat menu builder hooked; PinDMs' entries go there"),
+        Err(e) => log.log(&format!(
+            "context menu: a group chat's menu gets no entries ({e})"
+        )),
+    }
+}
+
 /// The context menus on Linux (3.4.4) and macOS arm64 (P.89): plugin entries in the client's
 /// message, user, channel and server menus, prepared into `set` with the other UI hooks (on Linux
 /// the message menu's build call is redirected at once, as on Windows; on macOS its build
@@ -3411,7 +3436,13 @@ pub fn prepare_unix_menus(
     // SAFETY: every target is the unique match of its locator inside this image; the entries
     // take System V arguments on Linux and AAPCS64 arguments on macOS.
     match unsafe { context_menu::prepare(set, targets, menus.item_size, icons, sink, hook_log) } {
-        Ok(()) => Some(names),
+        Ok(()) => {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            if grows {
+                hook_group_menu(log, set, &found);
+            }
+            Some(names)
+        }
         Err(e) => {
             let _ = set.roll_back(before);
             log.log(&format!("context menu: not installed ({e})"));

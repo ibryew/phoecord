@@ -723,7 +723,8 @@ pub enum UiEvent<'a> {
     },
     /// A click on one of this plugin's [`MenuKind::User`] entries (task 2.3.11): the user's menu,
     /// from a name in chat, the member list or a DM. `guild_id` in a server, `channel_id` where the
-    /// menu was opened from a channel. Delivered to the declaring plugin only.
+    /// menu was opened from a channel. PinDMs also gets it with `user_id` 0 and the `channel_id` of a
+    /// group chat, whose menu is about no user (#1584). Delivered to the declaring plugin only.
     /// Val form: `{"entry", "user_id", "guild_id"?, "channel_id"?}`.
     UserMenuAction {
         entry: &'a str,

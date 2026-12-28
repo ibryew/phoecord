@@ -184,7 +184,7 @@ pub(super) enum Skip {
 }
 
 impl Skip {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Skip::NotGrow => "no grow-mode hook",
             Skip::NoUserBuild => "no user builder ran since the last menu (another place's Vec)",
@@ -248,11 +248,7 @@ fn insert_dm(state: &State, index: usize, vec: usize) -> bool {
     if !super::DM_PENDING.load(Ordering::Relaxed) {
         return false;
     }
-    let Some(menu) = state
-        .menus
-        .iter()
-        .find(|m| m.kind == phoecord_core::MenuKind::User && m.grow.is_some())
-    else {
+    let Some(menu) = super::grow_user_menu(state) else {
         return false;
     };
     let mem = ProcessMemory;
@@ -373,12 +369,23 @@ fn insert_at_anchor(state: &State, menu: &Menu, vec: usize) -> Result<(), Skip> 
     let Some(grow) = &menu.grow else {
         return Err(Skip::NotGrow);
     };
+    insert_at(state, menu, vec, grow.anchor).map(|_| ())
+}
+
+/// Puts `menu`'s records into the finished Vec at `vec`, right after the record `anchor` names;
+/// how many went in.
+pub(super) fn insert_at(
+    state: &State,
+    menu: &Menu,
+    vec: usize,
+    anchor: Anchor,
+) -> Result<usize, Skip> {
     let mem = ProcessMemory;
     let (Some(ptr), Some(len)) = (mem.word(vec + 8), mem.word(vec + 0x10)) else {
         return Err(Skip::Unreadable);
     };
     let size = menu.shape.size;
-    let Some(anchor) = anchor_index(&menu.shape, len, grow.anchor, |i, buf| {
+    let Some(anchor) = anchor_index(&menu.shape, len, anchor, |i, buf| {
         mem.read(ptr + i * size, buf)
     }) else {
         return Err(Skip::NoAnchor);
@@ -391,7 +398,7 @@ fn insert_at_anchor(state: &State, menu: &Menu, vec: usize) -> Result<(), Skip> 
         // its last `n` records are the ones just appended, after the anchor at `anchor < len`.
         unsafe { move_after(vec, anchor, n, size) };
     }
-    Ok(())
+    Ok(n)
 }
 
 /// Puts the rows PhoeCord just appended to the user menu Vec at `vec` (after its `len` own records)

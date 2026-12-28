@@ -1331,6 +1331,9 @@ fn install_context_menus(
                     }
                     None => {}
                 }
+                if grow_user {
+                    crate::worker::hook_group_menu(log, set, &found);
+                }
                 Ok(())
             }),
             Err(_) => {
