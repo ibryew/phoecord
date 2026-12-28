@@ -42,6 +42,15 @@
 //! last message is not known, so it sorts as an old DM until one comes; the loader still puts it
 //! with the pinned ones. Through the proxy's gateway path; not run on Phoenix (2.5.1).
 //!
+//! **Group chats (#1584).** A group is pinned like a DM: every pin is a channel, and the list,
+//! the headers and the categories only know channels. A group's menu names no user, so its click
+//! comes with the user id 0 and the group's channel. Which pins are groups is kept in
+//! [`KV_GROUPS`], since a group differs in one thing: one the account has left must not come
+//! back, so its pin goes away. Leaving is seen as the gateway's `CHANNEL_DELETE` of the group (the
+//! one of a DM only closes it: that pin stays). One left while PhoeCord was off is missing from
+//! `READY`, and Discord is then asked (`GET /channels/{id}`): only its "no" takes the pin away, so a
+//! list that came short loses none. A group another account of yours is still in stays pinned.
+//!
 //! **Several accounts.** Each pin belongs to the accounts that have the DM ([`KV_OWNERS`]): the
 //! ones whose `READY` or `CHANNEL_CREATE` held it, or whose menu pinned it. Only an owner gets a
 //! closed DM back; before 1.4.4 every account did, so one account's DMs appeared in another's
@@ -96,6 +105,11 @@ pub const KV_SAVED: &str = "pinned_recipients";
 /// The store's key of whose each pinned DM is: a map of channel id to a map of account id to
 /// whether the account has that DM.
 pub const KV_OWNERS: &str = "owners";
+/// The store's key of the pinned channels that are group chats, a list of ids (strings).
+pub const KV_GROUPS: &str = "pinned_groups";
+/// Discord's channel types of a one-to-one DM and of a group chat.
+const ONE_TO_ONE: i64 = 1;
+const GROUP: i64 = 3;
 /// The timer that asks whose the closed pins of before are, how long after `READY` and between
 /// rounds, and how many are asked about in one (the host allows 5 requests in 5 s).
 const OWNERS_TAG: &str = "pin_dms_owners";
@@ -652,7 +666,7 @@ fn ids_of(v: &Val) -> Vec<u64> {
 /// The one recipient of a one-to-one DM `channel`: from its `recipients`, else its
 /// `recipient_ids` looked up in `users` (`READY`'s), keeping only [`USER_FIELDS`].
 pub fn recipient(channel: &Val, users: &[Val]) -> Option<Val> {
-    if channel.get("type").and_then(Val::as_i64) != Some(1) {
+    if channel.get("type").and_then(Val::as_i64) != Some(ONE_TO_ONE) {
         return None;
     }
     let whole = channel
@@ -685,7 +699,7 @@ fn kept_fields(user: &Val) -> Val {
 pub fn channel_create(frame: &Val, channel: u64, user: &Val) -> Val {
     let mut d = Val::map();
     d.set("id", Val::Str(channel.to_string()));
-    d.set("type", Val::Int(1));
+    d.set("type", Val::Int(ONE_TO_ONE));
     d.set("flags", Val::Int(0));
     d.set("recipients", Val::List(vec![user.clone()]));
     let mut p = Val::map();
@@ -758,6 +772,10 @@ pub struct PinDms {
     users: Mutex<HashMap<Option<u64>, Vec<Val>>>,
     /// The pinned DMs' recipients, as the store keeps them; `None` until read.
     saved: Mutex<Option<HashMap<u64, Val>>>,
+    /// The group chats seen in this run.
+    groups: Mutex<HashSet<u64>>,
+    /// Each account's pinned groups its last `READY` lacked: Discord is asked whether it left them.
+    missing: Mutex<HashMap<u64, Vec<u64>>>,
     /// The category dialog that is open.
     dialog: Mutex<Option<Dialog>>,
     /// Whether the store was checked for categories (and the flat pins of before written as
@@ -800,9 +818,65 @@ impl PinDms {
             recipients: Mutex::new(HashMap::new()),
             users: Mutex::new(HashMap::new()),
             saved: Mutex::new(None),
+            groups: Mutex::new(HashSet::new()),
+            missing: Mutex::new(HashMap::new()),
             dialog: Mutex::new(None),
             migrated: Mutex::new(false),
         }
+    }
+
+    fn groups(&self) -> MutexGuard<'_, HashSet<u64>> {
+        self.groups.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn missing(&self) -> MutexGuard<'_, HashMap<u64, Vec<u64>>> {
+        self.missing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note_group(&self, channel: u64) {
+        let mut groups = self.groups();
+        if groups.len() < MAX_DMS {
+            groups.insert(channel);
+        }
+    }
+
+    /// The pinned channels that are group chats: the ones seen in this run or kept in the store.
+    fn pinned_groups(&self, host: &dyn Host) -> Vec<u64> {
+        let kept = host.kv_get(KV_GROUPS).as_ref().map(ids_of);
+        let kept = kept.unwrap_or_default();
+        let seen = self.groups();
+        let mut pins = self.pins.pinned();
+        pins.retain(|c| seen.contains(c) || kept.contains(c));
+        pins
+    }
+
+    /// Keeps which pins are group chats; the store is written when that changed.
+    fn keep_groups(&self, host: &mut dyn Host) {
+        let now = self.pinned_groups(host);
+        let before = host.kv_get(KV_GROUPS).as_ref().map(ids_of);
+        if now != before.unwrap_or_default() {
+            let ids = now.iter().map(|id| Val::Str(id.to_string())).collect();
+            host.kv_set(KV_GROUPS, Val::List(ids));
+        }
+    }
+
+    /// `account` is no longer in the group chat `channel`: its pin goes away, unless another
+    /// account of yours is still in it.
+    fn left_group(&self, host: &mut dyn Host, account: Option<u64>, channel: u64) {
+        if !self.pins.is_pinned(channel) {
+            return;
+        }
+        self.note_group(channel);
+        self.note_owner(host, account, [(channel, false)]);
+        if owned(&owners(host), channel) {
+            self.keep_groups(host);
+            return;
+        }
+        self.pins.update(|cats| categories::unpin(cats, channel));
+        host.log(&format!(
+            "pin_dms: the group {channel} was left, its pin is gone"
+        ));
+        self.save(host);
     }
 
     fn note_recipient(&self, channel: u64, user: Val) {
@@ -903,12 +977,15 @@ impl PinDms {
 
     /// Asks Discord, as the account signed in, about a few closed pins nobody is known to have. One
     /// it may read is its own and comes back as after `READY`; one it may not is another
-    /// account's and stays pinned for that one.
+    /// account's and stays pinned for that one. Then about its groups `READY` lacked: one it may
+    /// not read was left ([`PinDms::left_group`]).
     fn ask_owners(&self, host: &mut dyn Host) {
         let Some(account) = host.self_id() else {
             return;
         };
-        let asked = self.unowned(host, account);
+        let mut asked = self.unowned(host, account);
+        let missing = self.missing().get(&account).cloned().unwrap_or_default();
+        asked.extend(missing.iter().filter(|c| self.pins.is_pinned(**c)));
         for &channel in asked.iter().take(OWNERS_AT_ONCE) {
             match host.rest("GET", &format!("/channels/{channel}"), None) {
                 Ok(r) if r.status == 200 => {
@@ -918,6 +995,9 @@ impl PinDms {
                         host.emit_dispatch(channel_create(&Val::Null, channel, &user));
                         self.note_recipient(channel, user);
                     }
+                }
+                Ok(r) if matches!(r.status, 403 | 404) && missing.contains(&channel) => {
+                    self.left_group(host, Some(account), channel);
                 }
                 Ok(r) if matches!(r.status, 403 | 404) => {
                     self.note_owner(host, Some(account), [(channel, false)]);
@@ -931,6 +1011,9 @@ impl PinDms {
                     return;
                 }
             }
+            if let Some(left) = self.missing().get_mut(&account) {
+                left.retain(|c| *c != channel);
+            }
         }
         self.keep_saved(host);
         if asked.len() > OWNERS_AT_ONCE {
@@ -938,10 +1021,17 @@ impl PinDms {
         }
     }
 
-    /// Remembers `channel` of `account` if it is a one-to-one DM.
+    /// Remembers `channel` of `account` if it is a one-to-one DM, and which are group chats.
     fn see_channel(&self, account: Option<u64>, channel: &Val) {
-        if channel.get("type").and_then(Val::as_i64) != Some(1) {
-            return;
+        match channel.get("type").and_then(Val::as_i64) {
+            Some(ONE_TO_ONE) => {}
+            Some(GROUP) => {
+                if let Some(id) = channel.id_at(&["id"]) {
+                    self.note_group(id);
+                }
+                return;
+            }
+            _ => return,
         }
         let other = recipient_ids(channel).first().copied();
         if let (Some(id), Some(user)) = (channel.id_at(&["id"]), other) {
@@ -978,7 +1068,14 @@ impl PinDms {
             open.len(),
             self.pins.dms().len()
         ));
+        if let Some(missing) = account.and_then(|a| self.missing().remove(&a)) {
+            let missing: Vec<u64> = (missing.into_iter())
+                .filter(|c| !open.contains(c))
+                .collect();
+            self.missing().extend(account.map(|a| (a, missing)));
+        }
         self.note_owner(host, account, open.into_iter().map(|id| (id, true)));
+        self.keep_groups(host);
         host.kv_set(KV_DMS, self.pins.dms_value());
         self.keep_saved(host);
     }
@@ -1045,6 +1142,7 @@ impl PinDms {
             .collect();
         host.kv_set(KV_PINNED, Val::List(flat));
         self.keep_saved(host);
+        self.keep_groups(host);
         self.note_owner(host, None, []);
     }
 
@@ -1215,6 +1313,10 @@ impl PinDms {
             host.notify(&title, &body);
             return;
         };
+        // A group's menu names no user (nor does a header, which only draws what is pinned).
+        if user == 0 && matches!(line, Line::New | Line::To(_)) {
+            self.note_group(channel);
+        }
         host.kv_set(KV_DMS, self.pins.dms_value());
         host.log(&format!("pin_dms: {} {channel}", line.entry()));
         match line {
@@ -1312,7 +1414,11 @@ impl Plugin for PinDms {
             EventKind::Dispatch { name } => {
                 matches!(
                     *name,
-                    "READY" | "READY_SUPPLEMENTAL" | "CHANNEL_CREATE" | TIMER_EVENT
+                    "READY"
+                        | "READY_SUPPLEMENTAL"
+                        | "CHANNEL_CREATE"
+                        | "CHANNEL_DELETE"
+                        | TIMER_EVENT
                 )
             }
             EventKind::Ui { name } => matches!(
@@ -1373,19 +1479,35 @@ impl Plugin for PinDms {
                 ));
                 host.kv_set(KV_DMS, self.pins.dms_value());
                 self.keep_saved(host);
-                if account.is_some_and(|a| !self.unowned(host, a).is_empty()) {
+                self.keep_groups(host);
+                let mut missing = self.pinned_groups(host);
+                missing.retain(|&c| account.is_some() && !open.contains(&c) && mine(c));
+                let mut ask = !missing.is_empty();
+                if let Some(a) = account {
+                    self.missing().insert(a, missing);
+                    ask |= !self.unowned(host, a).is_empty();
+                }
+                if ask {
                     // A read-only host has no timers, and nothing to bring back.
                     let _ = host.schedule_as_event(OWNERS_MS, OWNERS_TAG);
                 }
             } else if name == "READY_SUPPLEMENTAL" {
                 self.ready_rest(host, data);
+            } else if name == "CHANNEL_DELETE" {
+                // A group's says it was left; a DM's only that it was closed.
+                if data.get("type").and_then(Val::as_i64) == Some(GROUP)
+                    && let Some(id) = data.id_at(&["id"])
+                {
+                    let account = host.self_id();
+                    self.left_group(host, account, id);
+                }
             } else {
                 let account = host.self_id();
                 self.see_channel(account, data);
                 if let Some(id) = data.id_at(&["id"]) {
                     self.note_owner(host, account, [(id, true)]);
                 }
-                if data.get("type").and_then(Val::as_i64) == Some(1) {
+                if data.get("type").and_then(Val::as_i64) == Some(ONE_TO_ONE) {
                     if let (Some(id), Some(user)) = (data.id_at(&["id"]), recipient(data, &[])) {
                         self.note_recipient(id, user);
                     }
@@ -2479,5 +2601,167 @@ mod tests {
         assert_eq!(section_order(&[1, 2], &cats), None);
         // A collapsed category with one listed DM keeps it in place under its header.
         assert_eq!(section_order(&[11, 20, 21, 1], &cats), None);
+    }
+
+    /// One event of the gateway, as the account of `h`.
+    fn feed(p: &PinDms, h: &mut Rec, name: &'static str, d: &str) {
+        let mut payload = j(&format!(r#"{{"op":0,"s":2,"t":"{name}","d":{d}}}"#));
+        p.on_event(
+            h,
+            Event::Dispatch {
+                name,
+                payload: &mut payload,
+                extra: &mut Vec::new(),
+            },
+        );
+    }
+
+    fn tick(p: &PinDms, h: &mut Rec) {
+        let mut tick = Rec::timer_frame(OWNERS_TAG);
+        p.on_event(
+            h,
+            Event::Dispatch {
+                name: TIMER_EVENT,
+                payload: &mut tick,
+                extra: &mut Vec::new(),
+            },
+        );
+    }
+
+    /// A `READY` of `account` with the DM 10 and the group chats `groups`.
+    fn ready_with_groups(account: u64, groups: &[u64]) -> Val {
+        let mut r = ready_of(account, &[(10, 7)]);
+        let d = r.get_mut("d").unwrap();
+        let mut channels = d.get("private_channels").unwrap().as_list().to_vec();
+        channels.extend(groups.iter().map(|g| {
+            j(&format!(
+                r#"{{"id":"{g}","type":3,"recipient_ids":["7","8"]}}"#
+            ))
+        }));
+        d.set("private_channels", Val::List(channels));
+        r
+    }
+
+    /// A click in a group chat's menu, which names no user.
+    fn group_click(p: &PinDms, h: &mut Rec, entry: &str, group: u64) {
+        p.on_event(
+            h,
+            Event::Ui(UiEvent::UserMenuAction {
+                entry,
+                user_id: 0,
+                guild_id: None,
+                channel_id: Some(group),
+            }),
+        );
+    }
+
+    /// The DM 10 and the group 50 of account 1, in one category.
+    fn dm_and_group() -> (PinDms, Rec) {
+        let mut h = Rec {
+            self_id: Some(1),
+            ..Rec::default()
+        };
+        let p = PinDms::with_model(Arc::new(Pins::default()));
+        feed_ready(&p, &mut h, &mut ready_with_groups(1, &[50]));
+        click(&p, &mut h, NEW, None, Some(10));
+        group_click(&p, &mut h, TO0, 50);
+        assert_eq!(p.pins.pinned(), [10, 50]);
+        (p, h)
+    }
+
+    #[test]
+    fn a_group_chat_is_pinned_moved_and_unpinned_like_a_dm() {
+        let (p, mut h) = dm_and_group();
+        assert_eq!(stored(&h)[0].channels, [10, 50], "one category for both");
+        assert_eq!(h.kv_get(KV_GROUPS), Some(j(r#"["50"]"#)), "the DM is none");
+        assert!(h.kv_get(KV_SAVED).unwrap().get("50").is_none());
+        // Its row, its header and its menu are a DM's.
+        p.pins.note_listed(&[30, 50]);
+        let row = p.pins.row(50).unwrap();
+        assert!(row.header.is_some(), "the first listed one of its category");
+        assert_eq!(p.pins.header_channel(0), Some(50));
+        assert_eq!(p.pins.section_order(&[30, 50]), Some(vec![50, 30]));
+        assert!(p.pins.shows(MENU_UNPIN, 0, None, Some(50)));
+        assert!(!p.pins.shows(MENU_NEW, 0, None, Some(50)));
+        assert!(p.pins.shows(MENU_NEW, 0, None, Some(51)), "another group");
+        // Moved: out, then into a category of its own.
+        group_click(&p, &mut h, MENU_UNPIN, 50);
+        assert_eq!(p.pins.pinned(), [10]);
+        assert_eq!(h.kv_get(KV_GROUPS), Some(j("[]")));
+        group_click(&p, &mut h, NEW, 50);
+        let cats = stored(&h);
+        assert_eq!(
+            (&cats[0].channels[..], &cats[1].channels[..]),
+            (&[10][..], &[50][..])
+        );
+        assert_eq!(h.rest_calls.len(), 0, "no DM is looked up for a group");
+    }
+
+    #[test]
+    fn a_group_left_loses_its_pin_and_a_closed_dm_keeps_it() {
+        let (p, mut h) = dm_and_group();
+        feed(&p, &mut h, "CHANNEL_DELETE", r#"{"id":"10","type":1}"#);
+        assert_eq!(p.pins.pinned(), [10, 50], "a DM is only closed");
+        feed(&p, &mut h, "CHANNEL_DELETE", r#"{"id":"51","type":3}"#);
+        assert_eq!(p.pins.pinned(), [10, 50], "a group that is not pinned");
+        feed(&p, &mut h, "CHANNEL_DELETE", r#"{"id":"50","type":3}"#);
+        assert_eq!(p.pins.pinned(), [10]);
+        assert_eq!(stored(&h)[0].channels, [10]);
+        assert_eq!(h.kv_get(KV_GROUPS), Some(j("[]")));
+        assert!(h.kv_get(KV_OWNERS).unwrap().get("50").is_none());
+        // The next start brings the DM back, never the group.
+        let p = PinDms::with_model(Arc::new(Pins::default()));
+        let extra = feed_ready(&p, &mut h, &mut ready_of(1, &[]));
+        assert_eq!(brought(&extra), [10]);
+    }
+
+    #[test]
+    fn a_group_left_while_phoecord_was_off_loses_its_pin_once_discord_says_so() {
+        for (status, body, pinned) in [
+            (404, "{}", &[10][..]),
+            (403, "{}", &[10]),
+            (500, "{}", &[10, 50]),
+            (200, r#"{"id":"50","type":3}"#, &[10, 50]),
+        ] {
+            let (_, h) = dm_and_group();
+            let mut h = h.answer("GET", "/channels/50", status, body);
+            let p = PinDms::with_model(Arc::new(Pins::default()));
+            let extra = feed_ready(&p, &mut h, &mut ready_with_groups(1, &[]));
+            assert!(extra.is_empty(), "a group is never brought back");
+            assert_eq!(p.pins.pinned(), [10, 50], "a short list proves nothing");
+            assert_eq!(h.scheduled, [(OWNERS_MS, OWNERS_TAG.to_string())]);
+            tick(&p, &mut h);
+            assert_eq!(p.pins.pinned(), pinned, "status {status}");
+            assert!(h.dispatched.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_group_ready_supplemental_names_is_not_asked_about() {
+        let (_, mut h) = dm_and_group();
+        let p = PinDms::with_model(Arc::new(Pins::default()));
+        feed_ready(&p, &mut h, &mut ready_with_groups(1, &[]));
+        feed(
+            &p,
+            &mut h,
+            "READY_SUPPLEMENTAL",
+            r#"{"lazy_private_channels":[{"id":"50","type":3,"recipient_ids":["7"]}]}"#,
+        );
+        tick(&p, &mut h);
+        assert!(h.rest_calls.is_empty(), "{:?}", h.rest_calls);
+        assert_eq!(p.pins.pinned(), [10, 50]);
+    }
+
+    #[test]
+    fn a_group_another_account_is_still_in_stays_pinned() {
+        let (p, mut h) = dm_and_group();
+        h.self_id = Some(2);
+        feed_ready(&p, &mut h, &mut ready_with_groups(2, &[50]));
+        h.self_id = Some(1);
+        feed(&p, &mut h, "CHANNEL_DELETE", r#"{"id":"50","type":3}"#);
+        assert_eq!(p.pins.pinned(), [10, 50]);
+        h.self_id = Some(2);
+        feed(&p, &mut h, "CHANNEL_DELETE", r#"{"id":"50","type":3}"#);
+        assert_eq!(p.pins.pinned(), [10]);
     }
 }
