@@ -193,6 +193,9 @@ impl App {
                 Some(crate::update::Note::Ready(v)) => {
                     line = app.tr.f("gui-update-ready", &[("version", v)]);
                 }
+                Some(crate::update::Note::Waiting(v)) => {
+                    line = app.tr.f("gui-update-waiting", &[("version", v)]);
+                }
                 Some(crate::update::Note::Manual { version, page }) => {
                     line = app.tr.f(
                         "gui-settings-update-manual",
@@ -231,14 +234,16 @@ impl App {
                 app.update_check = crate::update::CheckState::Checking;
                 crate::update::check_now(&app.backend);
             }
-            if let Some(crate::update::Note::Ready(_)) = &app.update_note {
+            if app
+                .update_note
+                .as_ref()
+                .is_some_and(|n| n.installable().is_some())
+            {
                 // A newer release is downloaded and checked: install it now.
                 let label = app.tr.t("gui-settings-update-now");
                 ui.add_space(theme::S1);
-                if Button::new(&label, Kind::Primary).show(ui).clicked()
-                    && let Err(why) = crate::update::install_now(&app.backend.mode)
-                {
-                    app.update_error = Some(why);
+                if Button::new(&label, Kind::Primary).show(ui).clicked() {
+                    app.update_now(&ui.ctx().clone());
                 }
             }
             if let Some(e) = &app.update_error {

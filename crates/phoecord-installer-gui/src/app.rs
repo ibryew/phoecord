@@ -6,7 +6,7 @@ use crate::motion::{self, dur};
 use crate::packages::{self, Candidate, Installed, Store};
 use crate::text::Tr;
 use crate::theme::{self, color};
-use crate::widgets::{self, Button, Tone};
+use crate::widgets::{self, Button, Kind, Tone};
 use eframe::egui::{self, Align2, Id, Rect, Sense, StrokeKind, pos2, vec2};
 use egui_phosphor::regular as icon;
 use phoecord_core::Manifest;
@@ -339,6 +339,9 @@ impl App {
                 Some(what) => app.bypass.pretend(what),
                 None => {}
             }
+            if let Some(n) = crate::devshot::update() {
+                app.update_noted(&cc.egui_ctx, n);
+            }
             if let Some(s) = crate::devshot::step() {
                 app.onboarding = Some(s.min(crate::onboarding::DONE));
             }
@@ -355,6 +358,9 @@ impl App {
     /// Show an update note as a toast and keep it for the Settings line.
     fn update_noted(&mut self, ctx: &egui::Context, n: crate::update::Note) {
         use crate::update::Note;
+        if self.update_note.as_ref().is_some_and(|had| had.covers(&n)) {
+            return;
+        }
         let (text, tone) = match &n {
             Note::Applied { from, to } => (
                 self.tr
@@ -369,6 +375,10 @@ impl App {
                 self.tr.f("gui-update-ready", &[("version", v)]),
                 Tone::Neutral,
             ),
+            Note::Waiting(v) => (
+                self.tr.f("gui-update-waiting", &[("version", v)]),
+                Tone::Warn,
+            ),
             Note::Manual { version, .. } => (
                 self.tr.f("gui-update-manual", &[("version", version)]),
                 Tone::Neutral,
@@ -378,7 +388,75 @@ impl App {
             self.update_error = Some(why.clone());
         }
         self.toast(ctx, text, tone);
+        // Two sentences with something to do: longer on the screen than a plain word.
+        if matches!(n, Note::Waiting(_))
+            && let Some(t) = self.toasts.last_mut()
+        {
+            t.ttl = 9.0;
+        }
         self.update_note = Some(n);
+    }
+
+    /// "Update now", in Settings and in the sidebar. Only a failure comes back.
+    pub fn update_now(&mut self, ctx: &egui::Context) {
+        if let Err(why) = crate::update::install_now(&self.backend.mode) {
+            let t = self.tr.f("gui-update-failed", &[("why", &why)]);
+            self.toast(ctx, t, Tone::Danger);
+            self.update_error = Some(why);
+        }
+    }
+
+    /// The sidebar's word about a downloaded update, with "Update now", above `bottom` and below
+    /// `top` (the last tab). In a low window the words go first, then the button (Settings has
+    /// both).
+    fn sidebar_update(&mut self, ui: &mut egui::Ui, side: Rect, rail: bool, top: f32, bottom: f32) {
+        use crate::update::Note;
+        let Some(note) = &self.update_note else {
+            return;
+        };
+        let Some(v) = note.installable() else {
+            return;
+        };
+        let (short, long) = if matches!(note, Note::Waiting(_)) {
+            ("gui-update-waiting-short", "gui-update-waiting")
+        } else {
+            ("gui-update-ready-short", "gui-update-ready")
+        };
+        let words = self.tr.f(short, &[("version", v)]);
+        let tip = self.tr.f(long, &[("version", v)]);
+        let label = self.tr.t("gui-settings-update-now");
+        let button_h = if rail { 32.0 } else { 36.0 };
+        if bottom - button_h < top {
+            return;
+        }
+        let x = if rail {
+            side.center().x - button_h / 2.0
+        } else {
+            side.left() + 18.0
+        };
+        let at = Rect::from_min_max(pos2(x, bottom - button_h), pos2(side.right(), bottom));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
+        let resp = if rail {
+            widgets::icon_button(&mut child, icon::ARROW_CIRCLE_UP, &label, false)
+        } else {
+            Button::new(&label, Kind::Primary).show(&mut child)
+        };
+        if resp.on_hover_text(tip).clicked() {
+            self.update_now(&ui.ctx().clone());
+        }
+        if rail {
+            return;
+        }
+        let g = ui.painter().layout(
+            words,
+            theme::regular(theme::T_CAPTION),
+            color::MUTED,
+            side.width() - 36.0,
+        );
+        let y = at.top() - 8.0 - g.size().y;
+        if y >= top {
+            ui.painter().galley(pos2(x, y), g, color::MUTED);
+        }
     }
 
     /// The tabs this window has, in order.
@@ -943,6 +1021,7 @@ impl App {
                 );
                 ui.interact(r, Id::new("dry-chip"), Sense::hover())
                     .on_hover_text(t);
+                y = r.top() - 10.0;
             } else {
                 let g = p.layout_no_wrap(t, theme::medium(theme::T_CAPTION), color::WARN);
                 let r = Rect::from_min_size(
@@ -955,8 +1034,11 @@ impl App {
                     g,
                     color::WARN,
                 );
+                y = r.top() - 10.0;
             }
         }
+        let last_tab = item(tabs.len().saturating_sub(1)).bottom();
+        self.sidebar_update(ui, side, rail, last_tab + 8.0, y - 4.0);
         side
     }
 

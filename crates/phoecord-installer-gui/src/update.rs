@@ -15,10 +15,28 @@ pub enum Note {
     Applied { from: String, to: String },
     /// An update could not be installed; the window opens anyway.
     Failed(String),
-    /// Downloaded and checked; installed the next time the window opens.
+    /// Downloaded and checked; installed the next time the window opens with Discord closed.
     Ready(String),
+    /// Downloaded and checked, but this start did not install it: a Discord was open.
+    Waiting(String),
     /// A newer release exists but this copy is not updated automatically.
     Manual { version: String, page: String },
+}
+
+impl Note {
+    /// The downloaded version that "Update now" installs.
+    pub fn installable(&self) -> Option<&str> {
+        match self {
+            Note::Ready(v) | Note::Waiting(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// `new` tells nothing that this note does not say already: the background check finds the
+    /// same download this start left waiting.
+    pub fn covers(&self, new: &Note) -> bool {
+        matches!((self, new), (Note::Waiting(a), Note::Ready(b)) if a == b)
+    }
 }
 
 /// The "Check for updates" button in Settings: where the manual check is.
@@ -121,27 +139,30 @@ pub fn at_start(mode: &Mode) -> Vec<Note> {
     if !auto_enabled(mode) {
         return notes;
     }
-    if let Err(why) = apply_ready(&u, false) {
-        notes.push(Note::Failed(why));
+    match apply_ready(&u, false) {
+        Ok(Some(version)) => notes.push(Note::Waiting(version)),
+        Ok(None) => {}
+        Err(why) => notes.push(Note::Failed(why)),
     }
     notes
 }
 
 /// Install the downloaded, verified update if there is one: the setup or the new window takes
 /// over and this process exits. `Err`: why it could not be installed (the window stays open).
-/// Without `by_hand` it waits while a Discord is open ([`update::apply_at_start`]).
-fn apply_ready(u: &Updater<'_>, by_hand: bool) -> Result<(), String> {
+/// Without `by_hand` it waits while a Discord is open ([`update::apply_at_start`]): `Ok(Some)` is
+/// the version left waiting for that reason.
+fn apply_ready(u: &Updater<'_>, by_hand: bool) -> Result<Option<String>, String> {
     let Ok(Some((p, file))) = u.ready() else {
-        return Ok(());
+        return Ok(None);
     };
     if !update::apply_at_start(by_hand, update::discord_running) {
-        return Ok(());
+        return Ok(Some(p.version));
     }
     let autostart = Env::system()
         .as_ref()
         .is_ok_and(phoecord_installer::autostart::is_installed);
     let Some(actions) = update::plan(&u.kind, &file, Who::Window, &this_exe(), autostart) else {
-        return Ok(());
+        return Ok(None);
     };
     let restart = || {
         let env = Env::system()?;
@@ -149,12 +170,12 @@ fn apply_ready(u: &Updater<'_>, by_hand: bool) -> Result<(), String> {
     };
     // Another start is installing it: this window waits for it or opens as it is ([`at_start`]).
     let Some(lock) = u.lock(&p) else {
-        return Ok(());
+        return Ok(None);
     };
     let _ = u.begin_apply();
     match update::execute(&actions, lock, &restart) {
         Ok(true) => std::process::exit(0),
-        Ok(false) => Ok(()),
+        Ok(false) => Ok(None),
         Err(e) => {
             let why = format!("{e:#}");
             let _ = u.record_error(&why);
@@ -173,6 +194,7 @@ pub fn install_now(mode: &Mode) -> Result<(), String> {
         &Updater::system(&mode.paths().data, &proxy_exe(), &fetch),
         true,
     )
+    .map(|_| ())
 }
 
 /// Lets a downloaded update read the client before it is put in ([`phoecord_installer::warm`]).
@@ -273,6 +295,18 @@ mod tests {
             check_state(Err("offline".into()), "1.0.3"),
             CheckState::Failed("offline".into())
         );
+    }
+
+    #[test]
+    fn a_skipped_update_stays_said_until_there_is_a_newer_one() {
+        let waiting = Note::Waiting("1.0.4".into());
+        assert_eq!(waiting.installable(), Some("1.0.4"));
+        assert_eq!(Note::Ready("1.0.4".into()).installable(), Some("1.0.4"));
+        assert_eq!(Note::Failed("x".into()).installable(), None);
+        assert!(waiting.covers(&Note::Ready("1.0.4".into())));
+        assert!(!waiting.covers(&Note::Ready("1.0.5".into())));
+        assert!(!waiting.covers(&Note::Failed("x".into())));
+        assert!(!Note::Ready("1.0.4".into()).covers(&waiting));
     }
 
     #[test]
