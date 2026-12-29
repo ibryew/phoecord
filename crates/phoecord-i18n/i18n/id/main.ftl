@@ -1016,7 +1016,7 @@ cli-upgrade-check-failed = pemeriksaan pembaruan gagal: { $why }
 
 # Updates of PhoeCord itself (task 2.4.5)
 gui-settings-update = Pembaruan
-gui-settings-update-hint = PhoeCord mengecek rilis baru di GitHub sejam sekali, mengunduhnya, memeriksa SHA256SUMS rilis tersebut, dan memasangnya saat jendela ini dibuka berikutnya. "Cek pembaruan" melakukan hal yang sama sekarang. Pengecekan ini memperlihatkan alamat IP kamu ke GitHub.
+gui-settings-update-hint = PhoeCord mengecek rilis baru di GitHub sejam sekali, mengunduhnya, memeriksa SHA256SUMS rilis tersebut, dan memasangnya saat jendela ini dibuka berikutnya dengan Discord tertutup. "Cek pembaruan" melakukan hal yang sama sekarang. Pengecekan ini memperlihatkan alamat IP kamu ke GitHub.
 gui-settings-update-check = Cek pembaruan
 gui-settings-update-checking = Memeriksa…
 gui-settings-update-uptodate = PhoeCord sudah terbaru ({ $version }).
@@ -1030,7 +1030,10 @@ gui-settings-update-version = Ini PhoeCord { $version }.
 gui-settings-update-manual = PhoeCord { $version } sudah rilis. Salinan ini tidak diperbarui otomatis: { $page }
 gui-update-applied = PhoeCord diperbarui dari { $from } ke { $to }.
 gui-update-failed = Pembaruan gagal dipasang: { $why }
-gui-update-ready = PhoeCord { $version } sudah diunduh. Dipasang saat jendela ini dibuka berikutnya.
+gui-update-ready = PhoeCord { $version } sudah diunduh. Dipasang saat jendela ini dibuka berikutnya dengan Discord tertutup, atau tekan "Perbarui sekarang".
+gui-update-ready-short = PhoeCord { $version } siap dipasang.
+gui-update-waiting = PhoeCord { $version } sudah diunduh tetapi belum dipasang: Discord sedang terbuka saat jendela ini dimulai. Tutup Discord lalu buka lagi jendela ini, atau tekan "Perbarui sekarang".
+gui-update-waiting-short = PhoeCord { $version } belum dipasang: tadi Discord terbuka.
 gui-update-manual = PhoeCord { $version } sudah rilis. Lihat Pengaturan.
 gui-splash-updating = Memperbarui PhoeCord ke { $version }…
 gui-splash-preparing = Menyiapkan PhoeCord untuk mulai pertama…

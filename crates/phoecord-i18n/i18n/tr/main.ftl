@@ -1016,7 +1016,7 @@ cli-upgrade-check-failed = güncelleme kontrolü başarısız oldu: { $why }
 
 # Updates of PhoeCord itself (task 2.4.5)
 gui-settings-update = Güncellemeler
-gui-settings-update-hint = PhoeCord saatte bir GitHub'da yeni sürüm olup olmadığını kontrol eder, onu indirir, sürümün SHA256SUMS dosyasıyla karşılaştırır ve bu pencerenin bir sonraki açılışında kurar. "Güncellemeleri kontrol et" aynısını hemen yapar. Kontrol sırasında GitHub IP adresini görür.
+gui-settings-update-hint = PhoeCord saatte bir GitHub'da yeni sürüm olup olmadığını kontrol eder, onu indirir, sürümün SHA256SUMS dosyasıyla karşılaştırır ve bu pencere Discord kapalıyken bir daha açıldığında kurar. "Güncellemeleri kontrol et" aynısını hemen yapar. Kontrol sırasında GitHub IP adresini görür.
 gui-settings-update-check = Güncellemeleri kontrol et
 gui-settings-update-checking = Kontrol ediliyor…
 gui-settings-update-uptodate = PhoeCord güncel ({ $version }).
@@ -1030,7 +1030,10 @@ gui-settings-update-version = Bu, PhoeCord { $version }.
 gui-settings-update-manual = PhoeCord { $version } çıktı. Bu kopya otomatik güncellenmez: { $page }
 gui-update-applied = PhoeCord güncellendi: { $from } -> { $to }.
 gui-update-failed = Güncelleme kurulamadı: { $why }
-gui-update-ready = PhoeCord { $version } indirildi. Bu pencerenin bir sonraki açılışında kurulur.
+gui-update-ready = PhoeCord { $version } indirildi. Bu pencere Discord kapalıyken bir daha açıldığında kurulur. İstersen "Şimdi güncelle"ye bas.
+gui-update-ready-short = PhoeCord { $version } kurulmaya hazır.
+gui-update-waiting = PhoeCord { $version } indirildi ama kurulmadı: bu pencere açılırken Discord açıktı. Discord'u kapatıp bu pencereyi yeniden aç ya da "Şimdi güncelle"ye bas.
+gui-update-waiting-short = PhoeCord { $version } henüz kurulmadı: Discord açıktı.
 gui-update-manual = PhoeCord { $version } çıktı. Ayarlar'a bak.
 gui-splash-updating = PhoeCord { $version } sürümüne güncelleniyor…
 gui-splash-preparing = PhoeCord ilk başlatmaya hazırlanıyor…

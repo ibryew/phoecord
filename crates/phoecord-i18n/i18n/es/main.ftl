@@ -1016,7 +1016,7 @@ cli-upgrade-check-failed = falló la comprobación de actualizaciones: { $why }
 
 # Updates of PhoeCord itself (task 2.4.5)
 gui-settings-update = Actualizaciones
-gui-settings-update-hint = PhoeCord busca una nueva versión en GitHub una vez por hora, la descarga, la comprueba con el SHA256SUMS de la versión y la instala la próxima vez que se abra esta ventana. "Buscar actualizaciones" hace lo mismo ahora mismo. La comprobación comunica tu dirección IP a GitHub.
+gui-settings-update-hint = PhoeCord busca una nueva versión en GitHub una vez por hora, la descarga, la comprueba con el SHA256SUMS de la versión y la instala la próxima vez que se abra esta ventana con Discord cerrado. "Buscar actualizaciones" hace lo mismo ahora mismo. La comprobación comunica tu dirección IP a GitHub.
 gui-settings-update-check = Buscar actualizaciones
 gui-settings-update-checking = Comprobando…
 gui-settings-update-uptodate = PhoeCord está actualizado ({ $version }).
@@ -1030,7 +1030,10 @@ gui-settings-update-version = Esta es la versión { $version } de PhoeCord.
 gui-settings-update-manual = Ya está disponible PhoeCord { $version }. Esta copia no se actualiza automáticamente: { $page }
 gui-update-applied = PhoeCord se actualizó de { $from } a { $to }.
 gui-update-failed = No se pudo instalar la actualización: { $why }
-gui-update-ready = PhoeCord { $version } está descargado. Se instalará la próxima vez que se abra esta ventana.
+gui-update-ready = PhoeCord { $version } está descargado. Se instalará la próxima vez que se abra esta ventana con Discord cerrado, o pulsa "Actualizar ahora".
+gui-update-ready-short = PhoeCord { $version } está listo para instalarse.
+gui-update-waiting = PhoeCord { $version } está descargado, pero no instalado: Discord estaba abierto al iniciarse esta ventana. Cierra Discord y vuelve a abrir esta ventana, o pulsa "Actualizar ahora".
+gui-update-waiting-short = PhoeCord { $version } aún no está instalado: Discord estaba abierto.
 gui-update-manual = Ya está disponible PhoeCord { $version }. Consulta Ajustes.
 gui-splash-updating = Actualizando PhoeCord a { $version }…
 gui-splash-preparing = Preparando PhoeCord para su primer inicio…
