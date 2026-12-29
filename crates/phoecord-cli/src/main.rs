@@ -820,7 +820,7 @@ fn dispatch(cli: Cli, paths: Paths, resolved: &Resolved, l10n: &Localizer) -> Re
                 ("cli-paths-ca", ca_dir_shown(&paths).join("ca.pem")),
                 ("cli-paths-plugins", paths.data.join("plugins")),
             ] {
-                println!("{}", paths_line(&l10n.t(key), &p.display().to_string()));
+                println!("{}", paths_line(l10n, key, &p.display().to_string()));
             }
             let extra = Config::load(&paths.config)
                 .map(|c| c.clients)
@@ -836,7 +836,8 @@ fn dispatch(cli: Cli, paths: Paths, resolved: &Resolved, l10n: &Localizer) -> Re
             println!(
                 "{}",
                 paths_line(
-                    &l10n.t("cli-paths-language"),
+                    l10n,
+                    "cli-paths-language",
                     &format!("{} ({source})", l10n.language())
                 )
             );
@@ -871,11 +872,24 @@ fn phoenix_line(l10n: &Localizer, clients: &[phoecord_installer::discover::Clien
             None => l10n.t("cli-paths-phoenix-missing"),
         },
     };
-    paths_line(&l10n.t("cli-paths-phoenix"), &value)
+    paths_line(l10n, "cli-paths-phoenix", &value)
 }
 
-fn paths_line(label: &str, value: &str) -> String {
-    let pad = 10usize.saturating_sub(label.chars().count());
+/// The labels of `phoecord paths`.
+const PATHS_LABELS: [&str; 5] = [
+    "cli-paths-config",
+    "cli-paths-ca",
+    "cli-paths-plugins",
+    "cli-paths-phoenix",
+    "cli-paths-language",
+];
+
+/// One line of `phoecord paths`: the label `key`, then `value`, in one column for every label.
+fn paths_line(l10n: &Localizer, key: &str, value: &str) -> String {
+    let longest = PATHS_LABELS.iter().map(|k| l10n.t(k).chars().count()).max();
+    let label = l10n.t(key);
+    // Ten columns at least, as before.
+    let pad = (longest.unwrap_or(0) + 1).max(10) - label.chars().count();
     format!("{label}{}{value}", " ".repeat(pad))
 }
 
@@ -3145,6 +3159,26 @@ mod tests {
         for source in ["flag", "config", "os", "default"] {
             assert!(en.try_t(&format!("lang-source-{source}")).is_some());
         }
+    }
+
+    /// Every language: a space after the longest label, and the values in one column.
+    #[test]
+    fn paths_values_stand_in_one_column() {
+        for lang in phoecord_i18n::SUPPORTED {
+            let l = Localizer::new(lang);
+            let mut columns = std::collections::BTreeSet::new();
+            for key in PATHS_LABELS {
+                let line = paths_line(&l, key, "@value");
+                let (label, _) = line.split_once("@value").unwrap();
+                assert!(label.ends_with(' '), "{lang}: {line}");
+                columns.insert(label.chars().count());
+            }
+            assert_eq!(columns.len(), 1, "{lang}: {columns:?}");
+        }
+        assert_eq!(
+            paths_line(&Localizer::new("en"), "cli-paths-ca", "x"),
+            "CA        x"
+        );
     }
 
     #[test]
