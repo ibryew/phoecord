@@ -137,7 +137,7 @@ fn message_header_now(ix: &Index<'_>) -> Found<MessageHeader> {
 
 /// Whether `func` wraps its second argument as a node child: a zero tag and
 /// the handle 8 bytes after it, both on the stack.
-fn is_child_node(ix: &Index<'_>, func: usize) -> bool {
+pub(super) fn is_child_node(ix: &Index<'_>, func: usize) -> bool {
     // 16, not 8: since Canary 2.0.101441 the wrapper has a frame (`push rbp`, `lea rbp`, the
     // `-2` unwind marker) and builds its argument through a second pointer, so the tag and the
     // handle are stored at its 11th and 12th steps.

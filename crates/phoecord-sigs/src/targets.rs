@@ -584,6 +584,10 @@ fn folder_grid_not_run() -> Found<FolderGrid> {
     Err("not located by this locator code".to_owned())
 }
 
+fn folder_parts_not_run() -> Found<crate::locate::server_row::FolderParts> {
+    Err("not run".into())
+}
+
 fn server_row_nodes_not_run() -> Found<crate::locate::server_row::RailNodes> {
     Err("not located by this locator code".to_owned())
 }
@@ -647,6 +651,9 @@ pub struct ServerRow {
     /// and not `fn(out, div, &captures) -> out`.
     #[serde(default)]
     pub area_node: bool,
+    /// The calls that put an open folder together, where it is made of nodes.
+    #[serde(default = "folder_parts_not_run")]
+    pub parts: Found<crate::locate::server_row::FolderParts>,
     /// The folder's open transition.
     pub transition: usize,
     pub width: crate::locate::server_row::RailWidth,
@@ -1313,6 +1320,17 @@ fn server_row(ix: &Index<'_>, base: usize) -> Found<ServerRow> {
             .map(|nodes| (nodes.area, true))
             .map_err(|node| format!("{div}; as nodes: {node}"))?,
     };
+    let parts = if area_node {
+        row::folder_parts(ix, area).map(|parts| row::FolderParts {
+            child_node: rva(parts.child_node),
+            backdrop: rva(parts.backdrop),
+            tile: rva(parts.tile),
+            servers: rva(parts.servers),
+            list: rva(parts.list),
+        })
+    } else {
+        Err("an open folder is no node on this build".into())
+    };
     Ok(ServerRow {
         folders: row::Folders {
             contains: rva(folders.contains),
@@ -1320,6 +1338,7 @@ fn server_row(ix: &Index<'_>, base: usize) -> Found<ServerRow> {
         },
         area: rva(area),
         area_node,
+        parts,
         transition: rva(row::folder_transition(ix)?),
         width: row::RailWidth {
             func: rva(width.func),
@@ -2019,12 +2038,20 @@ impl Targets {
                     .as_ref()
                     .map(|r| {
                         format!(
-                            "list width {:#010x} ({} calls beside the list), box {:#010x}, folder area {:#010x}{}, transition {:#010x}, open folders +{:#x}",
+                            "list width {:#010x} ({} calls beside the list), box {:#010x}, folder area {:#010x}{}{}, transition {:#010x}, open folders +{:#x}",
                             r.width.func,
                             r.width.beside.len(),
                             r.width.boxed,
                             r.area,
                             if r.area_node { " (a node)" } else { "" },
+                            match &r.parts {
+                                Ok(p) => format!(
+                                    ", put together at {:#010x}, {:#010x}, {:#010x}, {:#010x}",
+                                    p.backdrop, p.tile, p.servers, p.list
+                                ),
+                                Err(e) if r.area_node => format!(", its parts not found: {e}"),
+                                Err(_) => String::new(),
+                            },
                             r.transition,
                             r.folders.open
                         )

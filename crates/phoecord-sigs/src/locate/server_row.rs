@@ -16,6 +16,7 @@ use crate::{
     locate::{
         channel::channel_sidebar,
         entry_hookable, framed_steps,
+        header::is_child_node,
         image::reads_before_writing,
         rail::{folders as folder_drawer, item, through_thunk, until_written},
         selectable, stack_arg, stack_arity, stack_arity_to_return, views,
@@ -421,6 +422,86 @@ pub fn nodes(ix: &Index<'_>) -> Found<RailNodes> {
         render,
         into_any,
         area,
+    })
+}
+
+/// The calls that put an open folder together where its parts are UI nodes: each a `call` of
+/// `child_node(parent, child) -> parent`, in the order the folder drawer makes them.
+///
+/// The folder is a column with a backdrop, its tile and the list of its servers, and the list
+/// holds the servers in a column of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FolderParts {
+    pub child_node: usize,
+    /// `child_node(folder, backdrop)`, in a closure of the drawer's.
+    pub backdrop: usize,
+    /// `child_node(folder, tile)`.
+    pub tile: usize,
+    /// `child_node(list, servers)`, after [`RailNodes::area`] sized the list.
+    pub servers: usize,
+    /// `child_node(folder, list)`.
+    pub list: usize,
+}
+
+/// [`FolderParts`] around the folder drawer's call of `area` ([`RailNodes::area`]).
+pub fn folder_parts(ix: &Index<'_>, area: usize) -> Found<FolderParts> {
+    let drawer = ix.func(folder_drawer(ix)?)?;
+    let all = drawer.calls_at();
+    let sized = one(
+        "the folder drawer's call of its server area",
+        &all.iter()
+            .filter(|(_, callee)| *callee == area)
+            .map(|&(at, _)| at)
+            .collect::<Vec<_>>(),
+    )?;
+    let after: Vec<_> = all
+        .iter()
+        .filter(|&&(at, callee)| at > sized && is_child_node(ix, callee))
+        .collect();
+    let &[&(servers, child_node), &(list, again)] = &after[..] else {
+        return Err(format!(
+            "the folder drawer adds {} nodes after its list is sized, not the servers and the list",
+            after.len()
+        ));
+    };
+    if again != child_node {
+        return Err("two functions add an open folder's servers and their list".into());
+    }
+    // The calls before the tile's own put the tile together.
+    let tile = all
+        .iter()
+        .filter(|&&(at, callee)| at < sized && callee == child_node)
+        .map(|&(at, _)| at)
+        .next_back()
+        .ok_or("the folder drawer adds no tile")?;
+    let mut backdrops = Vec::new();
+    for &(at, callee) in all.iter().filter(|(at, _)| *at < tile) {
+        let Ok(helper) = ix.func(callee) else {
+            continue;
+        };
+        if helper.callers().len() != 1 {
+            continue;
+        }
+        let adds: Vec<_> = helper
+            .calls_at()
+            .into_iter()
+            .filter(|&(_, callee)| callee == child_node)
+            .collect();
+        if let [(site, _)] = adds[..] {
+            backdrops.push((at, site));
+        }
+    }
+    // The nearest before the tile: the folder's column is made right there.
+    let backdrop = backdrops
+        .last()
+        .map(|&(_, site)| site)
+        .ok_or("nothing adds a backdrop before the folder's tile")?;
+    Ok(FolderParts {
+        child_node,
+        backdrop,
+        tile,
+        servers,
+        list,
     })
 }
 
