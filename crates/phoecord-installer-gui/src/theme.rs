@@ -185,6 +185,9 @@ pub fn apply(ctx: &egui::Context) {
         state.corner_radius = radius(R_CONTROL);
         state.fg_stroke = stroke(1.0, color::TEXT);
     }
+    // The window is dark on every system: without this a light Windows brings egui's own light
+    // colours back for its lists and menus.
+    ctx.set_theme(egui::Theme::Dark);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(S2, S2);
