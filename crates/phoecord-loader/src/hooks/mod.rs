@@ -241,6 +241,9 @@ pub mod fake_pictures;
 /// An open server folder in a column of its own beside the server list (BetterFolders).
 #[cfg(all(native_hooks, target_arch = "x86_64"))]
 pub mod folder_column;
+/// The calls that put an open server folder together where it is made of UI nodes.
+#[cfg(all(native_hooks, target_arch = "x86_64"))]
+pub mod folder_nodes;
 /// FontLoader's active cached font packs pushed by the proxy.
 pub mod fonts_feed;
 /// FormattingBar: a code block button in the client's bar over selected text.

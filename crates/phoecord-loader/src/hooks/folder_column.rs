@@ -31,6 +31,7 @@
 use crate::hooks::element::{Builders, Child, intern};
 use crate::hooks::element_rules::layout::{Style, base_of, children, gpui_px, zoomed};
 use crate::hooks::element_rules::{FOUND, refresh};
+use crate::hooks::folder_nodes::Part;
 use crate::hooks::server_grid;
 use crate::hooks::server_row::{self, AreaFn, Captures, ContainsFn, Element, TransitionFn};
 use crate::hooks::sidebar_widths;
@@ -108,6 +109,8 @@ thread_local! {
     /// The boxed `Interactivity` of the server area last made for the column, which stays where
     /// it is as the `Div` is moved into an element.
     static AREA_MADE: Cell<usize> = const { Cell::new(0) };
+    /// Whether the folder drawn for the column shows its servers alone, for [`hide_part`].
+    static ONLY_SERVERS: Cell<bool> = const { Cell::new(false) };
     /// The number and the mark the list last handed its drawer for each folder.
     static BADGES: RefCell<HashMap<u64, [usize; 2]>> = RefCell::new(HashMap::new());
     /// The folders and the server at the last render, for the rules.
@@ -296,8 +299,29 @@ unsafe extern "C-unwind" fn contains(set: usize, id: *const u64) -> bool {
     unsafe { std::mem::transmute::<usize, ContainsFn>(CONTAINS.load(Ordering::Acquire))(set, id) }
 }
 
+/// Hides a folder's backdrop and tile in a column that shows the servers alone, as the drawer adds
+/// the node `child` ([`crate::hooks::folder_nodes`]): what [`only_servers`] does for `Div`s.
+///
+/// # Safety
+/// `child` is a live node handle the drawer is building, on its UI thread.
+pub(crate) unsafe fn hide_part(part: Part, child: &mut usize) {
+    if !matches!(part, Part::Backdrop | Part::Tile)
+        || !ONLY_SERVERS.try_with(Cell::get).unwrap_or_default()
+        || DRAWING.try_with(Cell::get).unwrap_or_default() != Drawing::Column
+        || !active()
+    {
+        return;
+    }
+    guard("hiding a folder's part", || {
+        // SAFETY: the caller's handle.
+        if let Some(style) = unsafe { server_row::node_style(child) } {
+            style.set(style.at.display, DISPLAY_NONE);
+        }
+    });
+}
+
 /// [`area`] where the area is a node (Canary 2.0.102272 and later): hidden as it is made where the
-/// folder is drawn open without its servers. The column's own area is not followed there yet.
+/// folder is drawn open without its servers.
 unsafe extern "C-unwind" fn area_node(node: usize, args: *const Captures) -> usize {
     let drawing = DRAWING.try_with(Cell::get).unwrap_or_default();
     let ours = drawing != Drawing::Nothing && active();
@@ -311,13 +335,10 @@ unsafe extern "C-unwind" fn area_node(node: usize, args: *const Captures) -> usi
     };
     if ours && returned != 0 && drawing != Drawing::Column {
         guard("placing a folder's servers", || {
-            let hidden = crate::hooks::style::Style {
-                height: Some(crate::hooks::style::Length::Px(0.0)),
-                clip: true,
-                ..Default::default()
-            };
             // SAFETY: the node the closure just returned to its drawer.
-            unsafe { server_row::style_node(&mut returned, &hidden) };
+            if let Some(style) = unsafe { server_row::node_style(&mut returned) } {
+                style.set(style.at.display, DISPLAY_NONE);
+            }
         });
     }
     returned
@@ -648,7 +669,10 @@ unsafe fn build(
         AREA_MADE.set(0);
         let element = {
             let _drawing = Drawn::now(Drawing::Column);
-            draw(index, badges)
+            ONLY_SERVERS.set(!with_folder);
+            let element = draw(index, badges);
+            ONLY_SERVERS.set(false);
+            element
         };
         let Some(element) = element else {
             continue;

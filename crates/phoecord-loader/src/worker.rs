@@ -454,8 +454,31 @@ fn server_row_surface(
     if let Err(e) = unsafe { server_row::prepare(set, &row, &tooltips, builders, bottom) } {
         let _ = set.roll_back(before);
         server_row::not_prepared();
-        log.log(&format!("server row: off ({e})"));
+        return log.log(&format!("server row: off ({e})"));
     }
+    if row.area_node
+        && let Err(e) = folder_parts(&row, base)
+    {
+        log.log(&format!(
+            "server row: an open folder's servers stand in a column ({e})"
+        ));
+    }
+}
+
+/// Has the calls that put an open folder of nodes together go through PhoeCord
+/// ([`crate::hooks::folder_nodes`]), for the row or for BetterFolders' column.
+#[cfg(target_arch = "x86_64")]
+fn folder_parts(list: &phoecord_sigs::targets::ServerRow, base: usize) -> Result<(), String> {
+    let parts = list.parts.as_ref().map_err(Clone::clone)?;
+    let parts = phoecord_sigs::locate::server_row::FolderParts {
+        child_node: parts.child_node + base,
+        backdrop: parts.backdrop + base,
+        tile: parts.tile + base,
+        servers: parts.servers + base,
+        list: parts.list + base,
+    };
+    // SAFETY: each address is the structural locators' match in this image.
+    unsafe { crate::hooks::folder_nodes::prepare(&parts) }
 }
 
 /// An open folder's own column beside the server list (BetterFolders), and its settings that open
@@ -527,12 +550,15 @@ fn folder_column_surface(
             None
         }
     };
-    // The column's own server area is followed as a `Div` only.
     let wanted = settings.sidebar || settings.server_columns > 1;
-    let column = wanted && !in_row && builders.styling.is_some() && !list.area_node;
-    if list.area_node && wanted && !in_row {
+    let mut column = wanted && !in_row && builders.styling.is_some();
+    if column
+        && list.area_node
+        && let Err(e) = folder_parts(&list, base)
+    {
+        column = false;
         log.log(&format!(
-            "{PLUGIN}: no column on this build yet, folders open in the list"
+            "{PLUGIN}: no column, folders open in the list ({e})"
         ));
     }
     let before = set.len();

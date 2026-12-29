@@ -28,6 +28,7 @@ use crate::hooks::element_rules::layout::{
     LENGTH_AUTO, NO_ID, Style, base_of, children, fraction, gpui_px,
 };
 use crate::hooks::element_rules::{self, FOUND, Found};
+use crate::hooks::folder_nodes::Part;
 use crate::log::Logger;
 use phoecord_sigs::locate::gpui_layout::StyleOffsets;
 use phoecord_sigs::locate::server_row::{Folders, Tooltip};
@@ -104,20 +105,21 @@ pub fn has_style_mut() -> bool {
     STYLE_MUT.load(Ordering::Acquire) != 0
 }
 
-/// Writes `wanted` into the style of the node `*node`, when none of its fields is set yet.
+/// The style of the node `*node`, to change fields the client has set already.
 ///
 /// # Safety
 /// `node` is a live node handle the client is building, on its UI thread; the client's
-/// `style_mut` may hand it back moved, so the caller goes on with `*node`.
-pub(crate) unsafe fn style_node(node: &mut usize, wanted: &crate::hooks::style::Style) -> bool {
-    let at = STYLE_MUT.load(Ordering::Acquire);
+/// `style_mut` may hand it back moved, so the caller goes on with `*node`. Nothing else touches the
+/// style while the result is used.
+pub(crate) unsafe fn node_style(node: &mut usize) -> Option<Style> {
+    let (at, found) = (STYLE_MUT.load(Ordering::Acquire), FOUND.get()?);
     if at == 0 || *node == 0 {
-        return false;
+        return None;
     }
     // SAFETY: the client's `style_mut`, with the caller's live handle.
     unsafe {
         let style = std::mem::transmute::<usize, StyleMutFn>(at)(node);
-        !style.is_null() && crate::hooks::style::write(style, wanted)
+        (!style.is_null()).then(|| Style::at(style, &found.rules.style))
     }
 }
 
@@ -703,21 +705,50 @@ unsafe extern "C-unwind" fn area_node(node: usize, args: *const Captures) -> usi
     };
     if row && returned != 0 {
         guard("turning a folder", || {
-            let row = Row::now();
-            let wanted = crate::hooks::style::Style {
-                flex: Some(crate::hooks::style::Direction::Row),
-                align: Some(crate::hooks::style::Align::Center),
-                width: Some(crate::hooks::style::Length::Auto),
-                gap: Some(-2.0 * row.side() / row.zoom.max(0.1)),
-                ..Default::default()
-            };
             // SAFETY: the node the closure just returned to its drawer.
-            if !unsafe { style_node(&mut returned, &wanted) } {
-                once_said("an open folder's node keeps its own style: left as it is");
+            match unsafe { node_style(&mut returned) } {
+                Some(style) => flip_style(&style, Row::now()),
+                None => once_said("an open folder's node has no style: left as it is"),
             }
         });
     }
     returned
+}
+
+/// Turns `part` of an open folder that is made of nodes, as the drawer adds the node `child` to the
+/// node `parent` ([`crate::hooks::folder_nodes`]): what [`sideways`], [`turn_area`] and [`lay_out`]
+/// do for one made of `Div`s.
+///
+/// # Safety
+/// Both are live node handles the drawer is building, on its UI thread.
+pub(crate) unsafe fn turn_part(part: Part, parent: &mut usize, child: &mut usize) {
+    if !(drawing() && active()) {
+        return;
+    }
+    guard("turning a folder's part", || {
+        let row = Row::now();
+        // SAFETY: the caller's handles.
+        unsafe {
+            match part {
+                Part::Backdrop => {
+                    if let Some(style) = node_style(child) {
+                        spread(&style, row);
+                    }
+                }
+                Part::Tile => {}
+                Part::Servers => {
+                    if let Some(style) = node_style(child) {
+                        flip_style(&style, row);
+                    }
+                }
+                Part::List => {
+                    if let Some(style) = node_style(parent) {
+                        flip_style(&style, row);
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Says `line` in the log the first time only.
@@ -1214,27 +1245,33 @@ unsafe fn sideways(element: &Element, row: Row) {
         let Some(entry) = root_div(element) else {
             return;
         };
+        if let Some(entry) = base_of(entry, found) {
+            entry.length(entry.at.size[0], LENGTH_AUTO);
+        }
+        // Where the column is a node, `turn_part` turned it as it was made.
         let Some(column) = children(entry as *mut u8)
             .and_then(|children| children.first())
             .and_then(|child| root_div(child))
         else {
             return;
         };
-        if let Some(entry) = base_of(entry, found) {
-            entry.length(entry.at.size[0], LENGTH_AUTO);
-        }
         flip(column, row);
         // The backdrop reaches as far past the icons as it does in the list.
         for child in children(column as *mut u8).into_iter().flatten() {
             let Some(s) = root_div(child).and_then(|child| base_of(child, found)) else {
                 continue;
             };
-            if s.read::<u8>(s.at.position) == Some(POSITION_ABSOLUTE) {
-                s.length(s.at.size[0], LENGTH_AUTO);
-                for side in [1, 3] {
-                    s.length(s.at.inset[side], gpui_px(row.side()));
-                }
-            }
+            spread(&s, row);
+        }
+    }
+}
+
+/// Lays a folder's backdrop, the one part placed out of the flow, under all of the folder.
+fn spread(s: &Style, row: Row) {
+    if s.read::<u8>(s.at.position) == Some(POSITION_ABSOLUTE) {
+        s.length(s.at.size[0], LENGTH_AUTO);
+        for side in [1, 3] {
+            s.length(s.at.inset[side], gpui_px(row.side()));
         }
     }
 }
@@ -1250,12 +1287,17 @@ unsafe fn flip(div: usize, row: Row) {
         .get()
         .and_then(|found: &'static Found| unsafe { base_of(div, found) });
     if let Some(s) = style {
-        s.length(s.at.size[0], LENGTH_AUTO);
-        s.set(s.at.display, DISPLAY_FLEX);
-        s.set(s.at.flex_direction, FLEX_ROW);
-        s.set(s.at.align_items, ALIGN_CENTER);
-        s.length(s.at.gap[0], gpui_px(-2.0 * row.side()));
+        flip_style(&s, row);
     }
+}
+
+/// [`flip`] for a style already at hand.
+fn flip_style(s: &Style, row: Row) {
+    s.length(s.at.size[0], LENGTH_AUTO);
+    s.set(s.at.display, DISPLAY_FLEX);
+    s.set(s.at.flex_direction, FLEX_ROW);
+    s.set(s.at.align_items, ALIGN_CENTER);
+    s.length(s.at.gap[0], gpui_px(-2.0 * row.side()));
 }
 
 /// The data and count of the `Vec` whose pointer is at `base + field`, its capacity before it and
@@ -1395,6 +1437,37 @@ mod tests {
             assert_eq!(place_at(&style, 72.0, false), None);
             assert_eq!(style.read::<u64>(at.size[0]), Some(width));
         }
+    }
+
+    /// A folder's column, its width and direction set by the client, becomes a row, and only the
+    /// part placed out of the flow is spread under it.
+    #[test]
+    fn a_folders_parts_are_turned() {
+        let at = crate::hooks::element_rules::layout::tests::offsets();
+        let row = Row {
+            height: 90.0,
+            zoom: 1.25,
+        };
+        let mut bytes = [0xAAu8; 0x280];
+        // SAFETY: the buffer above, as long as `at` says.
+        let style = unsafe { Style::at(bytes.as_mut_ptr(), at) };
+        style.length(at.size[0], gpui_px(90.0));
+        style.set(at.flex_direction, 1);
+        flip_style(&style, row);
+        assert_eq!(style.read::<u64>(at.size[0]), Some(LENGTH_AUTO));
+        assert_eq!(style.read::<u8>(at.display), Some(DISPLAY_FLEX));
+        assert_eq!(style.read::<u8>(at.flex_direction), Some(FLEX_ROW));
+        assert_eq!(style.read::<u8>(at.align_items), Some(ALIGN_CENTER));
+        assert_eq!(style.read::<u64>(at.gap[0]), Some(gpui_px(-30.0)));
+
+        let inset = |side: usize| style.read::<u64>(at.inset[side]);
+        let was = inset(3);
+        style.set(at.position, 0);
+        spread(&style, row);
+        assert_eq!(inset(3), was, "a part in the flow stays");
+        style.set(at.position, POSITION_ABSOLUTE);
+        spread(&style, row);
+        assert_eq!([inset(1), inset(3)], [Some(gpui_px(15.0)); 2]);
     }
 
     #[test]
