@@ -7,6 +7,9 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 ### Fixed
 
 - Windows: a taskbar pin of "Discord Phoenix (PhoeCord)" no longer keeps a blank page after a Discord update removed the version its icon came from (#1631). PhoeCord gives it the new version's icon at the next start; an icon you chose stays.
+- PhoeCord window: the welcome and the terms screens have the same language list as Settings, with "System" and the current language shown (#1629). The button there stepped through six languages and saved each press. "System" now also names the language it stands for.
+- PhoeCord window: the lists (language, theme fonts) are dark on a Windows with the light theme too; they were white.
+- `phoecord paths`: a space between the label and the path in Spanish, Polish and Indonesian, and all paths in one column (#1629).
 
 ## [1.6.16] - 2026-12-29
 
