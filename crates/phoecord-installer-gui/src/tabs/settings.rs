@@ -2,8 +2,9 @@
 
 use crate::app::{App, button_row};
 use crate::motion;
+use crate::onboarding::LIST_W;
 use crate::sound::Sfx;
-use crate::text::{LANGUAGES, Tr};
+use crate::text::{self, Tr};
 use crate::theme::{self, color};
 use crate::widgets::{self, Button, Kind, Tone};
 use eframe::egui::{self, Id, Rect, Sense, vec2};
@@ -79,39 +80,8 @@ impl App {
         let t = self.tr.t("gui-settings-lang");
         let h = self.tr.t("gui-settings-lang-hint");
         self.setting(ui, &t, &h, |app, ui| {
-            let mut opts = vec![(None, app.tr.t("gui-settings-lang-system"))];
-            opts.extend(
-                LANGUAGES
-                    .iter()
-                    .map(|&(code, name)| (Some(code), name.to_string())),
-            );
-            let cur = app.config.language.clone();
-            let idx = opts
-                .iter()
-                .position(|(v, _)| v.map(str::to_string) == cur)
-                .unwrap_or(0);
-            let labels: Vec<String> = opts.iter().map(|o| o.1.clone()).collect();
-            let mut picked = None;
-            egui::ComboBox::from_id_salt("lang-pick")
-                .selected_text(&labels[idx])
-                .width(ui.available_width().min(260.0))
-                .show_ui(ui, |ui| {
-                    for (i, label) in labels.iter().enumerate() {
-                        if ui.selectable_label(i == idx, label.as_str()).clicked() {
-                            picked = Some(i);
-                        }
-                    }
-                });
-            if let Some(i) = picked {
-                let v = opts[i].0.map(str::to_string);
-                match app.save_config(|c| c.language = v.clone()) {
-                    Ok(()) => app.tr = Tr::new(v.as_deref()),
-                    Err(e) => {
-                        let t = app.tr.f("gui-pkg-err-io", &[("why", &e)]);
-                        app.toast(ui.ctx(), t, Tone::Danger);
-                    }
-                }
-            }
+            let width = ui.available_width().min(260.0);
+            app.language_list(ui, "lang-pick", width);
         });
 
         // Motion.
@@ -409,13 +379,49 @@ impl App {
         Ok(())
     }
 
-    /// The language button of the first screens and the terms: the choice is kept like the one in
-    /// Settings. When it cannot be saved it still holds for this window.
-    pub(crate) fn swap_language(&mut self, ctx: &egui::Context, to: &str) {
-        self.tr = Tr::new(Some(to));
-        if let Err(e) = self.save_config(|c| c.language = Some(to.to_string())) {
-            let t = self.tr.f("gui-pkg-err-io", &[("why", &e)]);
-            self.toast(ctx, t, Tone::Danger);
+    /// The language list: "System", then every language, with the current choice shown. Settings,
+    /// the welcome screen and the terms screen use the same one. `true`: the language changed.
+    pub(crate) fn language_list(&mut self, ui: &mut egui::Ui, id: &str, width: f32) -> bool {
+        let opts = text::language_options(&self.tr);
+        let idx = text::language_index(self.config.language.as_deref());
+        let name = self.tr.t("gui-settings-lang");
+        let mut picked = None;
+        // As tall as the buttons, so that it stands in line with them on the bottom bar.
+        ui.spacing_mut().interact_size.y = 36.0;
+        let list = egui::ComboBox::from_id_salt(id)
+            .selected_text(&opts[idx].1)
+            .width(width)
+            // Every language in view: the scroll bar shows only while scrolling.
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                for (i, (_, label)) in opts.iter().enumerate() {
+                    if ui.selectable_label(i == idx, label.as_str()).clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        list.response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, &name);
+            info.current_text_value = Some(opts[idx].1.clone());
+            info
+        });
+        let Some(i) = picked else {
+            return false;
+        };
+        let v = opts[i].0.map(str::to_string);
+        if v == self.config.language {
+            return false;
+        }
+        match self.save_config(|c| c.language = v.clone()) {
+            Ok(()) => {
+                self.tr = Tr::new(v.as_deref());
+                true
+            }
+            Err(e) => {
+                let t = self.tr.f("gui-pkg-err-io", &[("why", &e)]);
+                self.toast(ui.ctx(), t, Tone::Danger);
+                false
+            }
         }
     }
 
@@ -640,7 +646,6 @@ impl App {
         }
         let accept = self.tr.t("gui-terms-accept");
         let quit = self.tr.t("gui-terms-quit");
-        let (to, lang_btn) = self.tr.next_language();
         let ready = self.terms_at_end;
         b.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if Button::new(&accept, Kind::Primary)
@@ -668,18 +673,14 @@ impl App {
             if Button::new(&quit, Kind::Ghost).show(ui).clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            // On narrow windows the hint would run into the language button; the dimmed
+            // On narrow windows the hint would run into the language list; the dimmed
             // Accept and the fading text say the same there.
             if !ready && bar.width() >= 600.0 {
                 widgets::caption(ui, self.tr.t("gui-terms-scroll"));
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if Button::new(lang_btn, Kind::Ghost)
-                    .icon(icon::GLOBE)
-                    .show(ui)
-                    .clicked()
-                {
-                    self.swap_language(&ui.ctx().clone(), to);
+                let width = ui.available_width().min(LIST_W);
+                if self.language_list(ui, "terms-lang", width) {
                     self.terms_at_end = false;
                 }
             });

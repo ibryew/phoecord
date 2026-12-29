@@ -40,6 +40,8 @@ pub fn mark_done(data: &Path) -> std::io::Result<()> {
 /// middle, the step count on the right.
 const STRIP_H: f32 = 68.0;
 const BAR_H: f32 = 84.0;
+/// The language list on the bottom bar of the welcome and the terms screens.
+pub const LIST_W: f32 = 200.0;
 
 impl App {
     /// Move to `step`, remembering the direction for the slide.
@@ -265,19 +267,17 @@ impl App {
             }
         });
         let start = self.tr.t("gui-onboard-start");
-        let (to, lang) = self.tr.next_language();
-        let (_, next, swap) = self.bottom_bar(
-            ui,
-            bar,
-            false,
-            Button::new(&start, Kind::Primary),
-            Some(Button::new(lang, Kind::Ghost).icon(icon::GLOBE)),
+        let (_, next, _) =
+            self.bottom_bar(ui, bar, false, Button::new(&start, Kind::Primary), None);
+        // Where the other steps have Back; the terms screen has its list there too.
+        let mut b = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(bar.shrink2(vec2(0.0, 18.0)))
+                .layout(Layout::left_to_right(Align::Center)),
         );
+        self.language_list(&mut b, "welcome-lang", LIST_W);
         if next {
             self.onboard_to(&ctx, TERMS);
-        }
-        if swap {
-            self.swap_language(&ctx, to);
         }
     }
 

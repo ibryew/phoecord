@@ -3,7 +3,7 @@
 
 use phoecord_i18n::{Localizer, resolve_language};
 
-/// The settings picker and the first-run buttons share the same languages and labels.
+/// The languages of the list in Settings and on the first screens, each in its own name.
 pub const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
     ("ru", "Русский"),
@@ -12,6 +12,35 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("tr", "Türkçe"),
     ("id", "Bahasa Indonesia"),
 ];
+
+/// The entries of the language list: "System" (nothing saved, the OS language), then
+/// [`LANGUAGES`]. "System" names the language it stands for, so that it can be told apart.
+pub fn language_options(tr: &Tr) -> Vec<(Option<&'static str>, String)> {
+    // Asked once: the list is drawn every frame.
+    static SYSTEM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let system = SYSTEM.get_or_init(|| {
+        let os = phoecord_i18n::detect_os_language();
+        resolve_language(None, None, os.as_deref()).lang
+    });
+    let name = LANGUAGES
+        .iter()
+        .find(|&&(code, _)| code == system)
+        .map_or(system.as_str(), |&(_, name)| name);
+    let mut out = vec![(
+        None,
+        format!("{} ({name})", tr.t("gui-settings-lang-system")),
+    )];
+    out.extend(LANGUAGES.iter().map(|&(c, n)| (Some(c), n.to_string())));
+    out
+}
+
+/// The entry of [`language_options`] that `language` in the config stands for; "System" for a
+/// value that is not in the list.
+pub fn language_index(setting: Option<&str>) -> usize {
+    setting
+        .and_then(|s| LANGUAGES.iter().position(|&(code, _)| code == s))
+        .map_or(0, |i| i + 1)
+}
 
 /// The window's strings in one language.
 pub struct Tr {
@@ -30,11 +59,6 @@ impl Tr {
 
     pub fn lang(&self) -> &str {
         self.l.language()
-    }
-
-    pub fn next_language(&self) -> (&'static str, &'static str) {
-        let current = LANGUAGES.iter().position(|&(code, _)| code == self.lang());
-        LANGUAGES[current.map_or(0, |i| (i + 1) % LANGUAGES.len())]
     }
 
     pub fn t(&self, key: &str) -> String {
@@ -72,22 +96,26 @@ mod tests {
     }
 
     #[test]
-    fn first_run_can_return_to_every_supported_language() {
-        for &start in phoecord_i18n::SUPPORTED {
-            let mut tr = Tr::new(Some(start));
-            let mut visited = std::collections::BTreeSet::new();
-            for _ in phoecord_i18n::SUPPORTED {
-                let (code, label) = tr.next_language();
-                assert!(
-                    visited.insert(code),
-                    "repeated {code} starting from {start}"
-                );
-                assert!(!label.is_empty());
-                tr = Tr::new(Some(code));
-                assert_eq!(tr.lang(), code);
-            }
-            assert_eq!(tr.lang(), start);
+    fn the_list_has_system_first_and_every_language_once() {
+        let opts = language_options(&Tr::new(Some("es")));
+        assert_eq!(opts[0].0, None);
+        assert!(opts[0].1.starts_with("Sistema ("), "{}", opts[0].1);
+        let mut codes: Vec<_> = opts[1..].iter().filter_map(|o| o.0).collect();
+        codes.sort();
+        let mut all = phoecord_i18n::SUPPORTED.to_vec();
+        all.sort();
+        assert_eq!(codes, all);
+        assert!(opts.iter().all(|o| !o.1.is_empty()));
+    }
+
+    #[test]
+    fn the_list_shows_the_saved_choice() {
+        let opts = language_options(&Tr::new(None));
+        for &code in phoecord_i18n::SUPPORTED {
+            assert_eq!(opts[language_index(Some(code))].0, Some(code));
         }
+        assert_eq!(opts[language_index(None)].0, None);
+        assert_eq!(opts[language_index(Some("xx"))].0, None);
     }
 
     /// Every `"gui-…"` literal in the window's sources.
