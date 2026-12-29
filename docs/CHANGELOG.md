@@ -11,6 +11,7 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 - PhoeCord window: the welcome and the terms screens have the same language list as Settings, with "System" and the current language shown (#1629). The button there stepped through six languages and saved each press. "System" now also names the language it stands for.
 - PhoeCord window: the lists (language, theme fonts) are dark on a Windows with the light theme too; they were white.
 - `phoecord paths`: a space between the label and the path in Spanish, Polish and Indonesian, and all paths in one column (#1629).
+- PhoeCord window: the words about a downloaded update say that it is installed only while Discord is closed (#1630). A window that skips the update because Discord is open says so, and "Update now" stands in the sidebar above the version, not only in Settings.
 
 ## [1.6.16] - 2026-12-29
 
