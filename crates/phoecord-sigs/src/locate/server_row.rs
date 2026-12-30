@@ -505,6 +505,52 @@ pub fn folder_parts(ix: &Index<'_>, area: usize) -> Found<FolderParts> {
     })
 }
 
+/// The calls that make an element of a node in the entry drawer, for the two nodes a row has to
+/// turn: each a `call` of `into_any(out, node) -> out`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EntryParts {
+    pub into_any: usize,
+    /// The line between the direct messages and the servers.
+    pub line: usize,
+    /// The box around every entry, as wide as the list.
+    pub entry: usize,
+}
+
+/// [`EntryParts`] in the entry drawer. The line and the box are given their names right before
+/// they become elements by `into_any` ([`RailNodes::into_any`]).
+pub fn entry_parts(ix: &Index<'_>, into_any: usize) -> Found<EntryParts> {
+    let drawer = ix.func(item(ix)?)?;
+    let steps = drawer.steps();
+    let into_any = through_thunk(ix, into_any);
+    let made: Vec<_> = drawer
+        .calls_at()
+        .into_iter()
+        .filter(|&(_, callee)| through_thunk(ix, callee) == into_any)
+        .collect();
+    let named = |name: &str| {
+        let texts = ix.text(name.as_bytes());
+        let sites: Vec<_> = steps
+            .iter()
+            .filter(|step| {
+                matches!(step.op, Op::Addr { target, .. } | Op::Global { target, .. }
+                    if texts.contains(&target))
+            })
+            .filter_map(|step| made.iter().find(|(at, _)| *at > step.at).copied())
+            .collect();
+        one(&format!("the entry drawer's `{name}`"), &sites)
+    };
+    let (line, callee) = named("separator")?;
+    let (entry, again) = named("rail-entry")?;
+    if line == entry || callee != again {
+        return Err("the list's line and its entries are not made apart by one function".into());
+    }
+    Ok(EntryParts {
+        into_any: callee,
+        line,
+        entry,
+    })
+}
+
 /// The closure branches on `*args[0]`, then reads one float through each
 /// of `args[1]` and `args[2]` on the sliding path.
 fn captures_area(ix: &Index<'_>, steps: &[Step], arg: Reg) -> bool {
