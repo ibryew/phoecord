@@ -55,6 +55,7 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 ### Fixed
 
 - HorizontalServerList on Canary 2.0.102272 and newer, on Windows and Linux: an open folder shows its servers in a row beside it again, not in a column, and the servers after it make room. The icons stand at one height again, and the line after the direct messages stands upright (#1646). Seen live on Windows Canary 2.0.102277, not tried on Linux.
+- HorizontalServerList: the row no longer lies over the title bar after a start until the window draws again (#1646). Seen live on Windows Canary 2.0.102277.
 - BetterFolders on Canary 2.0.102272 and newer, on Windows and Linux: an open folder's servers stand in their own column again, instead of opening in the list (#1646). Seen live on Windows Canary 2.0.102277, not tried on Linux.
 - `phoecord sigs` finds the render closures of a profile's banner on macOS Stable 2.0.102170, which compiles six of them, and the classic channel list's voice user row on macOS Stable and Canary. Nothing changes in the client on a Mac yet: no hook there uses them.
 - MessageLogger: where its lines are written into a message's text (Android, and on a computer where the rows cannot draw them), saving an edit of your own message after the language changed no longer sends those lines to Discord with it.
