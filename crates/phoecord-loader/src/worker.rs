@@ -463,6 +463,26 @@ fn server_row_surface(
             "server row: an open folder's servers stand in a column ({e})"
         ));
     }
+    if row.area_node
+        && let Err(e) = entry_parts(&row, base)
+    {
+        log.log(&format!(
+            "server row: the entries keep the list's sizes, an open folder lies over the next ones ({e})"
+        ));
+    }
+}
+
+/// Has the calls that finish the list's entries go through PhoeCord, where they are nodes.
+#[cfg(target_arch = "x86_64")]
+fn entry_parts(list: &phoecord_sigs::targets::ServerRow, base: usize) -> Result<(), String> {
+    let parts = list.entries.as_ref().map_err(Clone::clone)?;
+    let parts = phoecord_sigs::locate::server_row::EntryParts {
+        into_any: parts.into_any + base,
+        line: parts.line + base,
+        entry: parts.entry + base,
+    };
+    // SAFETY: each address is the structural locators' match in this image.
+    unsafe { crate::hooks::folder_nodes::prepare_entries(&parts) }
 }
 
 /// Has the calls that put an open folder of nodes together go through PhoeCord

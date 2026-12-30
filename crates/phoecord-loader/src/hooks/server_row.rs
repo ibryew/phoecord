@@ -208,6 +208,10 @@ thread_local! {
     static SPENT: RefCell<Vec<State>> = const { RefCell::new(Vec::new()) };
     /// The window the row was last drawn in.
     static WINDOW: Cell<usize> = const { Cell::new(0) };
+    /// The entry being drawn for the row is a folder the user opened.
+    static OPEN: Cell<bool> = const { Cell::new(false) };
+    /// How thick the line is that was turned for the entry being drawn.
+    static LINE: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
 /// What the list hands its drawer about an entry's badges.
@@ -751,6 +755,40 @@ pub(crate) unsafe fn turn_part(part: Part, parent: &mut usize, child: &mut usize
     });
 }
 
+/// Turns the line between the direct messages and the servers upright, where it is a node.
+///
+/// # Safety
+/// As [`turn_part`].
+pub(crate) unsafe fn turn_line(node: &mut usize) {
+    if !(drawing() && active()) {
+        return;
+    }
+    guard("turning the list's line", || {
+        // SAFETY: the caller's handle.
+        LINE.set(unsafe { node_style(node) }.and_then(|style| upright(&style)));
+    });
+}
+
+/// What [`tighten`] and [`sideways`] do for the box of an entry that is a `Div`, where it is a node.
+///
+/// # Safety
+/// As [`turn_part`].
+pub(crate) unsafe fn turn_entry(node: &mut usize) {
+    if !(drawing() && active()) {
+        return;
+    }
+    guard("turning an entry", || {
+        let line = LINE.take();
+        // SAFETY: the caller's handle.
+        if let Some(entry) = unsafe { node_style(node) } {
+            level(&entry, line, Row::now());
+            if OPEN.get() {
+                entry.length(entry.at.size[0], LENGTH_AUTO);
+            }
+        }
+    });
+}
+
 /// Says `line` in the log the first time only.
 fn once_said(line: &str) {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -972,13 +1010,19 @@ unsafe fn build(
         let state = STATES
             .with_borrow(|states| states.get(index).copied().unwrap_or_default())
             .share();
-        let Some(element) = drawn(draw, index, state) else {
+        // SAFETY: the live list.
+        let open = unsafe { is_open(rail, &live.folders, index) };
+        OPEN.set(open);
+        LINE.set(None);
+        let element = drawn(draw, index, state);
+        OPEN.set(false);
+        let Some(element) = element else {
             continue;
         };
-        // SAFETY: the element just drawn, which nothing else holds, and the live list.
+        // SAFETY: the element just drawn, which nothing else holds.
         unsafe {
             tighten(&element, placed);
-            if is_open(rail, &live.folders, index) {
+            if open {
                 sideways(&element, placed);
             }
         }
@@ -1209,25 +1253,31 @@ unsafe fn tighten(element: &Element, row: Row) {
             .and_then(|line| base_of(line, found));
         (base_of(div, found), line)
     };
-    let Some(entry) = entry else {
-        return;
-    };
-    // The gap to the entry above it in the list.
-    entry.length(entry.at.padding[0], gpui_px(0.0));
-    let Some(line) = line else {
-        return;
-    };
+    if let Some(entry) = entry {
+        level(&entry, line.and_then(|line| upright(&line)), row);
+    }
+}
+
+/// Stands `line` upright when it is the thin line that lies in the list, and says how thick it is.
+fn upright(line: &Style) -> Option<f32> {
     let at = line.at;
     let [Some(length), Some(thick)] = at.size.map(|side| line.read::<u64>(side)) else {
-        return;
+        return None;
     };
-    let Some(px) = pixels(thick).filter(|&px| px > 0.0 && px <= LINE_PX) else {
-        return;
-    };
+    let px = pixels(thick).filter(|&px| px > 0.0 && px <= LINE_PX)?;
     line.length(at.size[0], thick);
     line.length(at.size[1], length);
-    let width = 2.0 * row.side() + GAP * row.zoom + px;
-    entry.length(at.size[0], gpui_px(width));
+    Some(px)
+}
+
+/// Levels `entry` with the row's middle, and has it be as narrow as the upright line it holds.
+fn level(entry: &Style, line: Option<f32>, row: Row) {
+    // The gap to the entry above it in the list.
+    entry.length(entry.at.padding[0], gpui_px(0.0));
+    if let Some(px) = line {
+        let width = 2.0 * row.side() + GAP * row.zoom + px;
+        entry.length(entry.at.size[0], gpui_px(width));
+    }
 }
 
 /// Lays an open folder's tile and servers out beside each other. The drawer stacks the tile and the
@@ -1468,6 +1518,38 @@ mod tests {
         style.set(at.position, POSITION_ABSOLUTE);
         spread(&style, row);
         assert_eq!([inset(1), inset(3)], [Some(gpui_px(15.0)); 2]);
+    }
+
+    #[test]
+    fn the_line_stands_upright_and_its_entry_is_narrow() {
+        let at = crate::hooks::element_rules::layout::tests::offsets();
+        let row = Row {
+            height: 72.0,
+            zoom: 1.0,
+        };
+        let (mut line, mut entry) = ([0xAAu8; 0x280], [0xAAu8; 0x280]);
+        // SAFETY: the buffers above, as long as `at` says.
+        let (line, entry) = unsafe {
+            (
+                Style::at(line.as_mut_ptr(), at),
+                Style::at(entry.as_mut_ptr(), at),
+            )
+        };
+        line.length(at.size[0], gpui_px(32.0));
+        line.length(at.size[1], gpui_px(1.0));
+        entry.length(at.size[0], gpui_px(72.0));
+        level(&entry, None, row);
+        assert_eq!(entry.read::<u64>(at.padding[0]), Some(gpui_px(0.0)));
+        assert_eq!(entry.read::<u64>(at.size[0]), Some(gpui_px(72.0)));
+
+        let px = upright(&line);
+        assert_eq!(px, Some(1.0));
+        assert_eq!(line.read::<u64>(at.size[0]), Some(gpui_px(1.0)));
+        assert_eq!(line.read::<u64>(at.size[1]), Some(gpui_px(32.0)));
+        level(&entry, px, row);
+        let width = 2.0 * row.side() + GAP + 1.0;
+        assert_eq!(entry.read::<u64>(at.size[0]), Some(gpui_px(width)));
+        assert_eq!(upright(&line), None, "one that stands is left alone");
     }
 
     #[test]
