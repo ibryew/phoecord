@@ -500,7 +500,12 @@ unsafe extern "C-unwind" fn boxed(out: usize, view: usize, style: usize, cached:
             match unsafe { place(style) } {
                 Some(row) => {
                     ZOOM.store(row.zoom.to_bits(), Ordering::Release);
-                    PLACED.store(row.height.to_bits(), Ordering::Release);
+                    let height = row.height.to_bits();
+                    if PLACED.swap(height, Ordering::AcqRel) != height {
+                        // The body is laid out before the list is placed: this frame's made no
+                        // room for the row yet, or room of another height.
+                        element_rules::refresh::want_frame();
+                    }
                 }
                 None => give_up("the list's box has no width in pixels"),
             }
